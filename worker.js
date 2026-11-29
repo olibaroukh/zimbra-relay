@@ -311,6 +311,17 @@ async function chargerRemplacements(db, force) {
     _remplacements = results || []; _remplacementsAt = Date.now();
   } catch (e) { console.error('remplacements', e); }
 }
+// Personnes qui ne sont pas AR (directeur pays, direction internationale, direction franchise, franchisé…) :
+// identité de session « Nom <email> », périmètre = codes fournis par Suivi Stats (Réglages › Accès des équipes,
+// colonne E-mail directeur pays), gardés 10 minutes.
+const _perimEmail = new Map();
+const emailIdent = ar => { const m = String(ar || '').match(/<([^>]+)>$/); return m ? m[1].toLowerCase() : null; };
+async function chargerPerimetreIdent(ar) {
+  const e = emailIdent(ar); if (!e || !_suiviBinding || typeof _suiviBinding.perimetreTerrain !== 'function') return;
+  const c = _perimEmail.get(e); if (c && Date.now() - c.at < 10 * 60e3) return;
+  try { const r = await _suiviBinding.perimetreTerrain(e); _perimEmail.set(e, { codes: new Set(r ? r.codes.map(String) : []), at: Date.now() }); }
+  catch (err) { console.error('périmètre', e, err); }
+}
 function arsVisibles(ar) {
   const j = jourParis(), set = new Set(ar ? [ar] : []);
   _remplacements.forEach(r => { if (r.remplacant === ar && r.du <= j && r.au >= j) set.add(r.remplace); });
@@ -319,6 +330,7 @@ function arsVisibles(ar) {
 function voitMagasin(s, ar) {
   if (ar === 'ALL') return true;
   if (!s || !ar) return false;
+  const e = emailIdent(ar); if (e) { const p = _perimEmail.get(e); return !!p && p.codes.has(String(s.code)); }
   const v = arsVisibles(ar);
   return v.has(s.animateur) || (!!s.arSiege && v.has(s.arSiege));
 }
@@ -5289,6 +5301,8 @@ async fetch(request, env) {
 _suiviBinding = env.SUIVI || null; _suiviEnvDB = env.DB || null;
 chargerClesSession(env);
 await chargerRemplacements(env.DB);
+{ const t = request.headers.get('X-AR-Session'), ta = request.headers.get('X-Animateur-Session');
+  if (t || ta) { try { const id = (t && await verifyArSession(t)) || (ta && await verifyAnimateurSession(ta)); if (id && emailIdent(id)) await chargerPerimetreIdent(id); } catch (e) {} } }
 if (request.method === 'POST') viderMemoD1();
 const _cheminRequete = new URL(request.url).pathname;
 if (request.method === 'POST' && ROUTES_INVALIDANT_CALCULS.has(_cheminRequete)) await invaliderCalculs(env, _cheminRequete.startsWith('/rh-import'));
@@ -5367,7 +5381,10 @@ if (request.method === 'GET' && url.pathname === '/mon-perimetre') {
 const ar = (await verifyArSession(request.headers.get('X-AR-Session'))) || (await verifyAnimateurSession(request.headers.get('X-Animateur-Session')));
 if (!ar) return new Response(JSON.stringify({ ok: false, error: 'Connexion animateur requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
 const j = jourParis(), remp = _remplacements.filter(r => r.remplacant === ar && r.du <= j && r.au >= j).map(r => ({ remplace: r.remplace, du: r.du, au: r.au }));
-return new Response(JSON.stringify({ ok: true, ar, tout: ar === 'ALL', ars: ar === 'ALL' ? null : [...arsVisibles(ar)], remplacements: remp }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+if (emailIdent(ar)) await chargerPerimetreIdent(ar);
+const vus = ar === 'ALL' ? null : (await getMagasinsServerSide()).filter(s => voitMagasin(s, ar));
+const arsVus = vus ? [...new Set([...(emailIdent(ar) ? [] : arsVisibles(ar)), ...vus.map(s => s.animateur).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'fr')) : null;
+return new Response(JSON.stringify({ ok: true, ar, nom: String(ar).replace(/\s*<[^>]+>$/, ''), tout: ar === 'ALL', ars: arsVus, codes: vus ? vus.map(s => s.code) : null, remplacements: remp }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
 }
 if (request.method === 'POST' && url.pathname === '/poste-animateur') {
 const ar = await verifyArSession(request.headers.get('X-AR-Session'));
@@ -5596,6 +5613,11 @@ ar = emailMatch.animateur;
 const uniqueARs = [...new Set(stores.map(s => s.animateur).filter(Boolean))];
 ar = uniqueARs.find(a => normalizeName(a) === normalizedLogin) || null;
 }
+}
+// 27/11/2026 : pas AR → directeur pays, direction internationale / franchise, franchisé… (périmètre fourni par Suivi Stats)
+if (!ar && _suiviBinding && typeof _suiviBinding.perimetreTerrain === 'function') {
+try { const pt = await _suiviBinding.perimetreTerrain((zimbraUser || '').trim().toLowerCase());
+if (pt && pt.codes.length) { ar = `${pt.nom} <${(zimbraUser || '').trim().toLowerCase()}>`; _perimEmail.set(emailIdent(ar), { codes: new Set(pt.codes.map(String)), at: Date.now() }); } } catch (e) { console.error('périmètre connexion', e); }
 }
 if (!ar) {
 // 08/10 : identifiants Zimbra valides mais personne d'autorisé derrière.
