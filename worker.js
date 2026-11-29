@@ -4719,20 +4719,40 @@ return out;
 return value;
 }
 
+// 29/11/2026 : réparation des deux défauts vus dans les réponses de l'IA (coms non envoyées) :
+// 1. retour à la ligne / tabulation bruts à l'intérieur d'un texte → « Bad control character » ;
+// 2. guillemet droit non échappé à l'intérieur d'un texte (ex. un petit "bonjour" qui change tout) → JSON coupé.
+// Un guillemet n'est considéré comme fermant que s'il est suivi (espaces ignorés) de , } ] : ou de la fin du texte.
+function reparerJson(t) {
+let out = '', dans = false;
+for (let i = 0; i < t.length; i++) {
+const c = t[i];
+if (!dans) { out += c; if (c === '"') dans = true; continue; }
+if (c === '\\') { out += c + (t[i + 1] || ''); i++; continue; }
+if (c === '"') {
+let j = i + 1; while (j < t.length && /\s/.test(t[j])) j++;
+if (j >= t.length || ',}]:'.includes(t[j])) { out += c; dans = false; } else out += '\\"';
+continue;
+}
+if (c === '\n') { out += '\\n'; continue; }
+if (c === '\r') { continue; }
+if (c === '\t') { out += '\\t'; continue; }
+if (c.charCodeAt(0) < 32) { out += ' '; continue; }
+out += c;
+}
+return out;
+}
 function extractJson(text) {
 const cleaned = stripJsonFences(text);
 try {
 return repairEscapedUnicodeDeep(JSON.parse(cleaned));
 } catch (e) {
 const match = cleaned.match(/\{[\s\S]*\}/);
-if (match) {
-try {
-return repairEscapedUnicodeDeep(JSON.parse(match[0]));
-} catch (e2) {
-throw enrichJsonParseError(e2, match[0]);
+const brut = match ? match[0] : cleaned;
+try { return repairEscapedUnicodeDeep(JSON.parse(brut)); } catch (e2) {
+try { return repairEscapedUnicodeDeep(JSON.parse(reparerJson(brut))); }
+catch (e3) { throw enrichJsonParseError(e2, brut); }
 }
-}
-throw enrichJsonParseError(e, cleaned);
 }
 }
 
