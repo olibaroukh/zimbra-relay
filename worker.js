@@ -5710,6 +5710,12 @@ const uniqueARs = [...new Set(stores.map(s => s.animateur).filter(Boolean))];
 ar = uniqueARs.find(a => normalizeName(a) === normalizedLogin) || null;
 }
 }
+// 29/11/2026 : pas AR → directeur pays, direction franchise, franchisé… : s'il a des magasins dans les applis terrain
+// (périmètre fourni par Suivi Stats), il a aussi les applis animateurs et sa session est déposée pour les autres applis.
+if (!ar && _suiviBinding && typeof _suiviBinding.perimetreTerrain === 'function') {
+try { const pt = await _suiviBinding.perimetreTerrain(emailLower);
+if (pt && pt.codes.length) { ar = `${pt.nom} <${emailLower}>`; _perimEmail.set(emailLower, { codes: new Set(pt.codes.map(String)), at: Date.now() }); } } catch (e) { console.error('périmètre accueil', e); }
+}
 if (ar === 'ALL') ACCUEIL_SECTIONS.forEach(s => sections.add(s));
 else if (ar) sections.add('animateurs');
 const { results: acces } = await env.DB.prepare(`SELECT section FROM accueil_acces WHERE lower(email) = ?`).bind(emailLower).all();
