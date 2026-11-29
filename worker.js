@@ -297,6 +297,43 @@ let _magasinsCacheAt = 0;
 // sinon l'AR ; effectifs, effectif théorique et objectif annuel = données mesurées du dernier mois enregistré.
 // Repli automatique sur magasins.csv si le lien est indisponible.
 let _suiviBinding = null, _suiviEnvDB = null, _secoursEcritAt = 0;
+// 27/11/2026 : périmètre d'un animateur = ses magasins (AR du siège ou animateur terrain) + ceux des AR qu'il remplace
+// (remplacement temporaire fixé par Olivier dans Suivi Stats › Réglages, du… au…, inclus). 'ALL' = tout le réseau.
+let _remplacements = [], _remplacementsAt = 0;
+const jourParis = () => new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+async function tableRemplacements(db) {
+  await db.prepare('CREATE TABLE IF NOT EXISTS ar_remplacements (id INTEGER PRIMARY KEY AUTOINCREMENT, remplacant TEXT NOT NULL, remplace TEXT NOT NULL, du TEXT NOT NULL, au TEXT NOT NULL, motif TEXT, cree_le TEXT DEFAULT (datetime(\'now\')))').run();
+}
+async function chargerRemplacements(db, force) {
+  if (!db || (!force && Date.now() - _remplacementsAt < 60e3)) return;
+  try { await tableRemplacements(db);
+    const { results } = await db.prepare('SELECT id, remplacant, remplace, du, au, motif FROM ar_remplacements WHERE au >= ? ORDER BY du').bind(jourParis()).all();
+    _remplacements = results || []; _remplacementsAt = Date.now();
+  } catch (e) { console.error('remplacements', e); }
+}
+// Personnes qui ne sont pas AR (directeur pays, direction internationale, direction franchise, franchisé…) :
+// identité de session « Nom <email> », périmètre = codes fournis par Suivi Stats (Réglages › Accès des équipes,
+// colonne E-mail directeur pays), gardés 10 minutes.
+const _perimEmail = new Map();
+const emailIdent = ar => { const m = String(ar || '').match(/<([^>]+)>$/); return m ? m[1].toLowerCase() : null; };
+async function chargerPerimetreIdent(ar) {
+  const e = emailIdent(ar); if (!e || !_suiviBinding || typeof _suiviBinding.perimetreTerrain !== 'function') return;
+  const c = _perimEmail.get(e); if (c && Date.now() - c.at < 10 * 60e3) return;
+  try { const r = await _suiviBinding.perimetreTerrain(e); _perimEmail.set(e, { codes: new Set(r ? r.codes.map(String) : []), at: Date.now() }); }
+  catch (err) { console.error('périmètre', e, err); }
+}
+function arsVisibles(ar) {
+  const j = jourParis(), set = new Set(ar ? [ar] : []);
+  _remplacements.forEach(r => { if (r.remplacant === ar && r.du <= j && r.au >= j) set.add(r.remplace); });
+  return set;
+}
+function voitMagasin(s, ar) {
+  if (ar === 'ALL') return true;
+  if (!s || !ar) return false;
+  const e = emailIdent(ar); if (e) { const p = _perimEmail.get(e); return !!p && p.codes.has(String(s.code)); }
+  const v = arsVisibles(ar);
+  return v.has(s.animateur) || (!!s.arSiege && v.has(s.arSiege));
+}
 async function referentielDepuisSuivi() {
 if (!_suiviBinding || typeof _suiviBinding.referentielTerrain !== 'function') return null;
 try {
@@ -307,7 +344,7 @@ code: String(m.code || '').trim(), libelle: m.libelle || '', animateur: m.animat
 email: m.email || '', googlePlaceId: m.googlePlaceId || '', concept: m.concept || '', meubleVitrine: !!m.meubleVitrine,
 presentoirVerres: !!m.presentoirVerres, alsaceMoselle: !!m.alsaceMoselle, effTheo: m.effTheo == null ? null : m.effTheo,
 manager: m.manager || '', objectifAnnuel: m.objectifAnnuel == null ? null : m.objectifAnnuel,
-effOpt: m.effOpt, effAudio: m.effAudio, statut: m.statut || '', pays: m.pays || '', type: m.type || '', source: 'suivi-stats',
+effOpt: m.effOpt, effAudio: m.effAudio, statut: m.statut || '', pays: m.pays || '', type: m.type || '', arSiege: m.ar || '', source: 'suivi-stats',
 })).filter(x => x.code);
 } catch (e) { console.error('Référentiel Suivi Stats indisponible, repli sur magasins.csv :', e); return null; }
 }
@@ -3326,7 +3363,7 @@ const auteur = estOlivier ? 'Olivier' : sessionAr;
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
 await ensureSanteMensuelTables(env);
 const stores = (await getMagasinsServerSide()).filter(s => s.code);
-const codesScope = new Set(stores.filter(s => estOlivier || s.animateur === sessionAr).map(s => s.code));
+const codesScope = new Set(stores.filter(s => estOlivier || voitMagasin(s, sessionAr)).map(s => s.code));
 const moisCourant = parisTodayIso().slice(0, 7);
 const moisOk = m => /^\d{4}-(0[1-9]|1[0-2])$/.test(m || '') && m <= moisCourant;
 
@@ -5263,6 +5300,9 @@ const GESTIONNAIRE_PRINCIPAL = {
 async fetch(request, env) {
 _suiviBinding = env.SUIVI || null; _suiviEnvDB = env.DB || null;
 chargerClesSession(env);
+await chargerRemplacements(env.DB);
+{ const t = request.headers.get('X-AR-Session'), ta = request.headers.get('X-Animateur-Session');
+  if (t || ta) { try { const id = (t && await verifyArSession(t)) || (ta && await verifyAnimateurSession(ta)); if (id && emailIdent(id)) await chargerPerimetreIdent(id); } catch (e) {} } }
 if (request.method === 'POST') viderMemoD1();
 const _cheminRequete = new URL(request.url).pathname;
 if (request.method === 'POST' && ROUTES_INVALIDANT_CALCULS.has(_cheminRequete)) await invaliderCalculs(env, _cheminRequete.startsWith('/rh-import'));
@@ -5325,6 +5365,27 @@ if (url.pathname === '/cle-usage' && request.method === 'GET') {
 }
 
 // Enregistrement d'un poste d'animateur réseau / Siège : session AR (connexion Zimbra) → session de poste 90 jours
+// 27/11/2026 : un animateur (session AR ou poste animateur) ne peut lire / écrire que les magasins de son périmètre
+// (ses magasins + remplacements en cours). Contrôle commun à toutes les routes qui reçoivent un magasin dans l'adresse
+// (?magasin_code= ou ?code= quand c'est un magasin du référentiel). Un poste magasin n'est pas concerné ici.
+if (url.hostname !== 'relais.interne' && !request.headers.get('X-Magasin-Session')) {
+  const cParam = String(url.searchParams.get('magasin_code') || url.searchParams.get('code') || '').trim().replace(/^0+(?=\d)/, '');
+  if (cParam && /^\d{3,6}A?$/.test(cParam)) {
+    const arP = (await verifyArSession(request.headers.get('X-AR-Session'))) || (await verifyAnimateurSession(request.headers.get('X-Animateur-Session')));
+    if (arP && arP !== 'ALL') { const st = (await getMagasinsServerSide()).find(x => x.code === cParam);
+      if (st && !voitMagasin(st, arP)) return new Response(JSON.stringify({ ok: false, error: 'Magasin hors de votre périmètre' }), { status: 403, headers: { 'Content-Type': 'application/json', ...corsHeaders } }); }
+  }
+}
+// 27/11/2026 : périmètre de l'animateur connecté (listes « Animateur » des applis : seulement ce qu'il a le droit de voir)
+if (request.method === 'GET' && url.pathname === '/mon-perimetre') {
+const ar = (await verifyArSession(request.headers.get('X-AR-Session'))) || (await verifyAnimateurSession(request.headers.get('X-Animateur-Session')));
+if (!ar) return new Response(JSON.stringify({ ok: false, error: 'Connexion animateur requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+const j = jourParis(), remp = _remplacements.filter(r => r.remplacant === ar && r.du <= j && r.au >= j).map(r => ({ remplace: r.remplace, du: r.du, au: r.au }));
+if (emailIdent(ar)) await chargerPerimetreIdent(ar);
+const vus = ar === 'ALL' ? null : (await getMagasinsServerSide()).filter(s => voitMagasin(s, ar));
+const arsVus = vus ? [...new Set([...(emailIdent(ar) ? [] : arsVisibles(ar)), ...vus.map(s => s.animateur).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'fr')) : null;
+return new Response(JSON.stringify({ ok: true, ar, nom: String(ar).replace(/\s*<[^>]+>$/, ''), tout: ar === 'ALL', ars: arsVus, codes: vus ? vus.map(s => s.code) : null, remplacements: remp }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+}
 if (request.method === 'POST' && url.pathname === '/poste-animateur') {
 const ar = await verifyArSession(request.headers.get('X-AR-Session'));
 if (!ar) return new Response(JSON.stringify({ ok: false, error: 'Connexion animateur requise' }), { status: 401, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
@@ -5346,7 +5407,7 @@ let ar = null;
 if (!mag) ar = (await verifyAnimateurSession(request.headers.get('X-Animateur-Session'))) || (await verifyArSession(request.headers.get('X-AR-Session')));
 if (!mag && !ar) return j({ ok: false, error: 'Poste non enregistré : connexion magasin ou animateur requise' }, 401);
 if (mag && mag !== code) return j({ ok: false, error: 'Ce poste est enregistré pour un autre magasin' }, 403);
-if (ar && ar !== 'ALL') { const s = (await getMagasinsServerSide()).find(x => x.code === code); if (!s || s.animateur !== ar) return j({ ok: false, error: 'Magasin hors de votre périmètre' }, 403); }
+if (ar && ar !== 'ALL') { const s = (await getMagasinsServerSide()).find(x => x.code === code); if (!voitMagasin(s, ar)) return j({ ok: false, error: 'Magasin hors de votre périmètre' }, 403); }
 const r = await iddEnvoyer(env, type, code, String(b.pdf), b.nom ? String(b.nom) : null);
 return j(r, r.ok ? 200 : 502);
 } catch (e) { return j({ ok: false, error: 'Envoi impossible : ' + String(e && e.message || e) }, 500); }
@@ -5552,6 +5613,11 @@ ar = emailMatch.animateur;
 const uniqueARs = [...new Set(stores.map(s => s.animateur).filter(Boolean))];
 ar = uniqueARs.find(a => normalizeName(a) === normalizedLogin) || null;
 }
+}
+// 27/11/2026 : pas AR → directeur pays, direction internationale / franchise, franchisé… (périmètre fourni par Suivi Stats)
+if (!ar && _suiviBinding && typeof _suiviBinding.perimetreTerrain === 'function') {
+try { const pt = await _suiviBinding.perimetreTerrain((zimbraUser || '').trim().toLowerCase());
+if (pt && pt.codes.length) { ar = `${pt.nom} <${(zimbraUser || '').trim().toLowerCase()}>`; _perimEmail.set(emailIdent(ar), { codes: new Set(pt.codes.map(String)), at: Date.now() }); } } catch (e) { console.error('périmètre connexion', e); }
 }
 if (!ar) {
 // 08/10 : identifiants Zimbra valides mais personne d'autorisé derrière.
@@ -6233,7 +6299,7 @@ if (!sessionAr) return jsonError('Session animateur invalide ou expirée, reconn
 let allowedCodes = null;
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
-allowedCodes = stores.filter(s => s.animateur === sessionAr).map(s => s.code);
+allowedCodes = stores.filter(s => voitMagasin(s, sessionAr)).map(s => s.code);
 }
 
 const magasinCode = url.searchParams.get('magasin_code');
@@ -6288,7 +6354,7 @@ const row = await env.DB.prepare('SELECT id, magasin_code, data_json FROM bilans
 if (!row) return jsonError('Bilan introuvable', 404, corsHeaders);
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
-const allowed = stores.filter(s => s.animateur === sessionAr).map(s => s.code);
+const allowed = stores.filter(s => voitMagasin(s, sessionAr)).map(s => s.code);
 if (!allowed.includes(row.magasin_code)) return jsonError('Accès non autorisé à ce magasin', 403, corsHeaders);
 }
 let data; try { data = JSON.parse(row.data_json); } catch (e) { data = null; }
@@ -6310,7 +6376,7 @@ if (!list.length) return jsonError('Aucun bilan à importer', 400, corsHeaders);
 let allowedCodes = null;
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
-allowedCodes = stores.filter(s => s.animateur === sessionAr).map(s => s.code);
+allowedCodes = stores.filter(s => voitMagasin(s, sessionAr)).map(s => s.code);
 }
 let inserted = 0, skipped = 0, refused = 0;
 for (const data of list) {
@@ -6374,7 +6440,7 @@ let jour = url.searchParams.get('jour') || today;
 if (!/^\d{4}-\d{2}-\d{2}$/.test(jour) || jour > today || jour < addDaysIso(today, -62)) jour = today;
 try {
 const stores = await getMagasinsServerSide();
-const scope = (sessionAr === 'ALL' ? stores : stores.filter(s => s.animateur === sessionAr)).filter(s => s.code);
+const scope = (sessionAr === 'ALL' ? stores : stores.filter(s => voitMagasin(s, sessionAr))).filter(s => s.code);
 const data = await buildActiviteJour(env, scope, jour);
 return new Response(JSON.stringify({ ok: true, ...data }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
 } catch (e) {
@@ -6394,7 +6460,7 @@ const sessionAr = await verifyArSession(request.headers.get('X-AR-Session'));
 if (!sessionAr) return jsonError('Session animateur invalide ou expirée, reconnecte-toi.', 401, corsHeaders);
 
 const stores = await getMagasinsServerSide();
-let scope = sessionAr === 'ALL' ? stores : stores.filter(s => s.animateur === sessionAr);
+let scope = sessionAr === 'ALL' ? stores : stores.filter(s => voitMagasin(s, sessionAr));
 
 const magasinCode = url.searchParams.get('magasin_code');
 if (magasinCode) {
@@ -6536,7 +6602,7 @@ if (!code) return jsonError('Paramètre magasin_code requis', 400, corsHeaders);
 const stores = await getMagasinsServerSide();
 const store = stores.find(s => s.code === code);
 if (!store) return jsonError('Magasin inconnu', 404, corsHeaders);
-if (sessionAr !== 'ALL' && store.animateur !== sessionAr) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
+if (!voitMagasin(store, sessionAr)) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
 try {
 const data = await buildBilanPrefill(env, store, url.searchParams.get('source') === 'pedlv' ? 'pedlv' : 'suivi');
 return new Response(JSON.stringify({ ok: true, ...data }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
@@ -6562,7 +6628,7 @@ if (!code) return jsonError('Paramètre magasin_code requis', 400, corsHeaders);
 const stores = await getMagasinsServerSide();
 const store = stores.find(s => s.code === code);
 if (!store) return jsonError('Magasin inconnu', 404, corsHeaders);
-if (sessionAr !== 'ALL' && store.animateur !== sessionAr) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
+if (!voitMagasin(store, sessionAr)) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
 
 try {
 // --- Score global + sous-scores (déjà calculés par buildStoreHealthResults) ---
@@ -6761,7 +6827,7 @@ if (!code) return jsonError('Paramètre magasin_code requis', 400, corsHeaders);
 const stores = await getMagasinsServerSide();
 const store = stores.find(s => s.code === code);
 if (!store) return jsonError('Magasin inconnu', 404, corsHeaders);
-if (sessionAr !== 'ALL' && store.animateur !== sessionAr) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
+if (!voitMagasin(store, sessionAr)) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
 
 try {
 const [base] = await buildStoreHealthResults(env, [store]);
@@ -6828,10 +6894,10 @@ if (!sessionAr) return jsonError('Session animateur invalide ou expirée, reconn
 
 const arName = url.searchParams.get('ar');
 if (!arName) return jsonError('Paramètre ar requis', 400, corsHeaders);
-if (sessionAr !== 'ALL' && sessionAr !== arName) return jsonError('Périmètre hors de votre accès', 403, corsHeaders);
+if (sessionAr !== 'ALL' && !arsVisibles(sessionAr).has(arName)) return jsonError('Périmètre hors de votre accès', 403, corsHeaders);
 
 const allStores = await getMagasinsServerSide();
-const scope = allStores.filter(s => s.animateur === arName);
+const scope = allStores.filter(s => s.animateur === arName || s.arSiege === arName);
 if (!scope.length) return jsonError('Aucun magasin trouvé pour cet animateur', 404, corsHeaders);
 
 try {
@@ -7034,10 +7100,10 @@ if (!env.DB) return jsonError('Base D1 non liée au Worker', 500, corsHeaders);
 const body = await request.json().catch(() => ({}));
 const arName = body.ar;
 if (!arName) return jsonError('Paramètre ar requis', 400, corsHeaders);
-if (sessionAr !== 'ALL' && sessionAr !== arName) return jsonError('Périmètre hors de votre accès', 403, corsHeaders);
+if (sessionAr !== 'ALL' && !arsVisibles(sessionAr).has(arName)) return jsonError('Périmètre hors de votre accès', 403, corsHeaders);
 
 const allStores = await getMagasinsServerSide();
-const scope = allStores.filter(s => s.animateur === arName);
+const scope = allStores.filter(s => s.animateur === arName || s.arSiege === arName);
 if (!scope.length) return jsonError('Aucun magasin trouvé pour cet animateur', 404, corsHeaders);
 
 try {
@@ -7196,7 +7262,7 @@ if (!sessionAr) return jsonError('Session animateur invalide ou expirée, reconn
 let allowedCodes = null;
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
-allowedCodes = stores.filter(s => s.animateur === sessionAr).map(s => s.code);
+allowedCodes = stores.filter(s => voitMagasin(s, sessionAr)).map(s => s.code);
 }
 await ensureArchivesTable(env);
 
@@ -7622,7 +7688,7 @@ if (url.pathname === '/rh-taux-collab') {
     // Magasins autorisés
     let codes = null; // null = tous (Olivier)
     if (mag) codes = new Set([String(mag)]);
-    else if (ar !== 'ALL') codes = new Set((await getMagasinsServerSide()).filter(x => x.animateur === ar).map(x => String(x.code)));
+    else if (ar !== 'ALL') codes = new Set((await getMagasinsServerSide()).filter(x => voitMagasin(x, ar)).map(x => String(x.code)));
     const derEff = await env.DB.prepare('SELECT MAX(mois) AS mois FROM rh_effectif_site_mensuel').first();
     const ph = mats.map(() => '?').join(',');
     const { results } = await env.DB.prepare(
@@ -8168,7 +8234,7 @@ if (!r) return jsonError('Réunion introuvable', 404, corsHeaders);
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
 const m = stores.find(s => String(s.code) === String(r.magasin_code));
-if (!m || m.animateur !== sessionAr) return jsonError('Accès non autorisé à ce magasin', 403, corsHeaders);
+if (!voitMagasin(m, sessionAr)) return jsonError('Accès non autorisé à ce magasin', 403, corsHeaders);
 }
 const sig = await lireSignaturesReunion(env, r);
 const presents = JSON.parse(r.presents_json || '[]').map((p, i) => ({ ...p, signature: sig[i] || null }));
@@ -8237,7 +8303,7 @@ try {
 let allowedCodes = null;
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
-allowedCodes = stores.filter(s => s.animateur === sessionAr).map(s => s.code);
+allowedCodes = stores.filter(s => voitMagasin(s, sessionAr)).map(s => s.code);
 }
 const magasinCode = url.searchParams.get('magasin_code');
 if (magasinCode && allowedCodes && !allowedCodes.includes(magasinCode)) return jsonError('Accès non autorisé à ce magasin', 403, corsHeaders);
@@ -8839,7 +8905,7 @@ return jsonError('Payload invalide : magasin_code, tache et 10 critères requis'
 
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
-const allowed = stores.some(s => s.code === magasin_code && s.animateur === sessionAr);
+const allowed = stores.some(s => s.code === magasin_code && voitMagasin(s, sessionAr));
 if (!allowed) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
 }
 
@@ -8875,7 +8941,7 @@ if (!code) return jsonError('Paramètre code requis', 400, corsHeaders);
 
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
-const allowed = stores.some(s => s.code === code && s.animateur === sessionAr);
+const allowed = stores.some(s => s.code === code && voitMagasin(s, sessionAr));
 if (!allowed) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
 }
 
@@ -8954,7 +9020,7 @@ if (!magasin_code || !tache) return jsonError('magasin_code et tache requis', 40
 
 if (sessionAr !== 'ALL') {
 const stores = await getMagasinsServerSide();
-const allowed = stores.some(s => s.code === magasin_code && s.animateur === sessionAr);
+const allowed = stores.some(s => s.code === magasin_code && voitMagasin(s, sessionAr));
 if (!allowed) return jsonError('Magasin hors de votre périmètre', 403, corsHeaders);
 }
 
@@ -9038,7 +9104,7 @@ if (!sessionAr) return jsonError('Session animateur invalide ou expirée, reconn
 try {
 const annee = anneeCouranteEval();
 const stores = await getMagasinsServerSide();
-const allowedCodes = sessionAr === 'ALL' ? null : new Set(stores.filter(s => s.animateur === sessionAr).map(s => s.code));
+const allowedCodes = sessionAr === 'ALL' ? null : new Set(stores.filter(s => voitMagasin(s, sessionAr)).map(s => s.code));
 
 const { results: activeTachesRows } = await env.DB.prepare(`
 SELECT DISTINCT tache FROM criteres_taches WHERE active_depuis_annee <= ?
@@ -9779,6 +9845,28 @@ async anomalieVue(cle, par) {
 const c = String(cle || '').slice(0, 300); if (!c) return { ok: false, erreur: 'clé absente' };
 await this.env.DB.prepare(`CREATE TABLE IF NOT EXISTS anomalies_vues (cle TEXT PRIMARY KEY, par TEXT, le TEXT DEFAULT (datetime('now')))`).run();
 await this.env.DB.prepare('INSERT OR REPLACE INTO anomalies_vues (cle, par) VALUES (?, ?)').bind(c, String(par || '')).run();
+return { ok: true };
+}
+async remplacementsListe() {
+_suiviBinding = this.env.SUIVI || null; _suiviEnvDB = this.env.DB || null;
+await tableRemplacements(this.env.DB);
+const { results } = await this.env.DB.prepare('SELECT id, remplacant, remplace, du, au, motif, cree_le FROM ar_remplacements ORDER BY du DESC LIMIT 200').all();
+const ars = [...new Set((await getMagasinsServerSide()).flatMap(s => [s.animateur, s.arSiege]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+return { remplacements: results || [], ars, aujourdhui: jourParis() };
+}
+async remplacementAjouter(o) {
+await tableRemplacements(this.env.DB);
+const r = { remplacant: String(o.remplacant || '').trim(), remplace: String(o.remplace || '').trim(), du: String(o.du || ''), au: String(o.au || ''), motif: String(o.motif || '').slice(0, 200) };
+if (!r.remplacant || !r.remplace || r.remplacant === r.remplace) throw new Error('Choisir deux animateurs différents');
+if (!/^\d{4}-\d{2}-\d{2}$/.test(r.du) || !/^\d{4}-\d{2}-\d{2}$/.test(r.au) || r.au < r.du) throw new Error('Dates invalides');
+await this.env.DB.prepare('INSERT INTO ar_remplacements (remplacant, remplace, du, au, motif) VALUES (?, ?, ?, ?, ?)').bind(r.remplacant, r.remplace, r.du, r.au, r.motif).run();
+await chargerRemplacements(this.env.DB, true);
+return { ok: true };
+}
+async remplacementSupprimer(id) {
+await tableRemplacements(this.env.DB);
+await this.env.DB.prepare('DELETE FROM ar_remplacements WHERE id = ?').bind(+id).run();
+await chargerRemplacements(this.env.DB, true);
 return { ok: true };
 }
 async listePins() {
