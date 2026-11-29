@@ -9873,6 +9873,17 @@ await this.env.DB.prepare(`CREATE TABLE IF NOT EXISTS anomalies_vues (cle TEXT P
 await this.env.DB.prepare('INSERT OR REPLACE INTO anomalies_vues (cle, par) VALUES (?, ?)').bind(c, String(par || '')).run();
 return { ok: true };
 }
+// 29/11/2026 : renvoi de la com hebdo d'un animateur depuis Suivi Stats (Diffusion), réservé à Olivier
+async comHebdoArs() {
+_suiviBinding = this.env.SUIVI || null; _suiviEnvDB = this.env.DB || null;
+return [...new Set((await getMagasinsServerSide()).map(s => s.animateur).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+}
+async comHebdoRelancer(ar) {
+_suiviBinding = this.env.SUIVI || null; _suiviEnvDB = this.env.DB || null; chargerClesSession(this.env);
+if (!ar) throw new Error('Choisir un animateur');
+const r = await sendComHebdo(this.env, null, String(ar));
+return { ok: !(r.failures || []).length, failures: r.failures || [] };
+}
 async remplacementsListe() {
 _suiviBinding = this.env.SUIVI || null; _suiviEnvDB = this.env.DB || null;
 await tableRemplacements(this.env.DB);
