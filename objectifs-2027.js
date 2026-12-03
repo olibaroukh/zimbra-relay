@@ -11,8 +11,6 @@
 const MAX_TXT = 1500;
 
 function sansAccent(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); }
-// OC Mobile : repéré par le nom/concept/type du magasin dans le référentiel
-function estOcm(m) { return /\bmobile\b|\bocm\b/i.test([m.libelle, m.concept, m.type, m.statut, m.animateur, m.arSiege].join(' ')); }
 function prenomDe(ar) {
   const t = String(ar || '').replace(/<.*?>/g, '').trim().split(/\s+/).filter(Boolean);
   if (!t.length) return '';
@@ -45,18 +43,16 @@ export async function traiterObjectifs2027(ctx) {
   const estAdminOlivier = async () => {
     try { return (await ctx.verifierAr(request.headers.get('X-AR-Session'))) === 'ALL'; } catch (e) { return false; }
   };
+  // OC Mobile ajoutés à la main (pas dans le référentiel) : libellé, code, prénom de l'AR
+  const OCM_MANUEL = [['NANTES', 'Nantes', 'David'], ['CLAYE', 'Claye-Souilly', 'Aurélie'], ['TOULOUSE', 'Toulouse', 'Mickael'], ['THIONVILLE', 'Thionville', 'Nikola'], ['GRENOBLE', 'Grenoble', 'Cyril'], ['BORDEAUX', 'Bordeaux', 'Mickael'], ['STRASBOURG', 'Strasbourg', 'Nikola']];
   // Julien est animateur de magasins franchisés : exclu du formulaire et des totaux
   const magasinsTous = async () => {
-    const tous = (await ctx.magasins()).filter(m => m && m.code && !/A$/.test(String(m.code)));
-    let ocm = tous.filter(estOcm);
-    // Si le référentiel ne les nomme pas « mobile », on prend les magasins sans animateur
-    if (!ocm.length) ocm = tous.filter(m => !String(m.animateur || '').trim());
-    const set = new Set(ocm.map(m => String(m.code)));
-    const sortie = tous.filter(m => set.has(String(m.code)) || (String(m.animateur || '').trim() && sansAccent(prenomDe(m.animateur)) !== 'julien'));
-    sortie.forEach(m => { m._ocm = set.has(String(m.code)); });
-    return sortie;
+    const tous = (await ctx.magasins()).filter(m => m && m.code && !/A$/.test(String(m.code)) && String(m.animateur || '').trim() && sansAccent(prenomDe(m.animateur)) !== 'julien');
+    const ars = [...new Set(tous.map(m => String(m.animateur).trim()))];
+    const ocm = OCM_MANUEL.map(([c, lib, pre]) => ({ code: 'OCM-' + c, libelle: 'OCM ' + lib, animateur: ars.find(a => sansAccent(prenomDe(a)) === sansAccent(pre)) || pre, manager: '', manuel: true }));
+    return tous.concat(ocm);
   };
-  const regionDe = m => m._ocm ? 'OCM' : prenomDe(m.animateur);
+  const regionDe = m => prenomDe(m.animateur);
 
   try {
     await schema(env.DB);
@@ -91,11 +87,11 @@ export async function traiterObjectifs2027(ctx) {
     if (chemin === 'init' && request.method === 'GET') {
       const ms = await magasinsTous();
       const groupes = new Map();
-      ms.forEach(m => { const ar = m._ocm ? 'OCM' : String(m.animateur || '').trim(); if (!ar) return; if (!groupes.has(ar)) groupes.set(ar, []); groupes.get(ar).push({ code: String(m.code), libelle: m.libelle || '' }); });
-      const regions = [...groupes.entries()].map(([ar, liste]) => ({ id: ar, prenom: ar === 'OCM' ? 'OCM (OC Mobile)' : prenomDe(ar), magasins: liste.sort((a, b) => a.libelle.localeCompare(b.libelle, 'fr')) }));
+      ms.forEach(m => { const ar = String(m.animateur || '').trim(); if (!ar) return; if (!groupes.has(ar)) groupes.set(ar, []); groupes.get(ar).push({ code: String(m.code), libelle: m.libelle || '' }); });
+      const regions = [...groupes.entries()].map(([ar, liste]) => ({ id: ar, prenom: prenomDe(ar), magasins: liste.sort((a, b) => a.libelle.localeCompare(b.libelle, 'fr')) }));
       const nb = {}; regions.forEach(r => { nb[r.prenom] = (nb[r.prenom] || 0) + 1; });
-      regions.forEach(r => { if (r.id !== 'OCM' && nb[r.prenom] > 1) { const t = String(r.id).split(/\s+/).filter(x => x === x.toUpperCase())[0] || ''; r.prenom = r.prenom + (t ? ' ' + t.charAt(0) + '.' : ''); } });
-      regions.sort((a, b) => (a.id === 'OCM') - (b.id === 'OCM') || a.prenom.localeCompare(b.prenom, 'fr'));
+      regions.forEach(r => { if (nb[r.prenom] > 1) { const t = String(r.id).split(/\s+/).filter(x => x === x.toUpperCase())[0] || ''; r.prenom = r.prenom + (t ? ' ' + t.charAt(0) + '.' : ''); } });
+      regions.sort((a, b) => a.prenom.localeCompare(b.prenom, 'fr'));
       return rep({ ok: true, regions });
     }
 
@@ -170,7 +166,7 @@ export async function traiterObjectifs2027(ctx) {
     if (chemin === 'compteur' && request.method === 'GET') {
       const filtre = sansAccent(url.searchParams.get('ar') || '');
       const jetons = filtre.split(/\s+/).filter(Boolean);
-      const ms = (await magasinsTous()).filter(m => { const a = sansAccent(m._ocm ? 'ocm' : m.animateur); return jetons.every(t => a.includes(t)); });
+      const ms = (await magasinsTous()).filter(m => { const a = sansAccent(m.animateur); return jetons.every(t => a.includes(t)); });
       const parCode = new Map(ms.map(m => [String(m.code), m]));
       const regions = {};
       ms.forEach(m => { const r = regionDe(m); (regions[r] = regions[r] || { total: 0, repondus: 0 }).total++; });
