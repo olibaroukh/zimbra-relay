@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import { traiterObjectifs2027 } from './objectifs-2027.js';
 // Relais Zimbra pour bilan-passage + repartition_stocks.html — Olivier Baroukh / Optical Center
 // Ce Worker retransmet les appels SOAP et l'upload de pièce jointe vers Zimbra
 // à côté serveur, pour contourner le blocage CORS du navigateur.
@@ -5431,6 +5432,12 @@ if (ar && ar !== 'ALL') { const s = (await getMagasinsServerSide()).find(x => x.
 const r = await iddEnvoyer(env, type, code, String(b.pdf), b.nom ? String(b.nom) : null);
 return j(r, r.ok ? 200 : 502);
 } catch (e) { return j({ ok: false, error: 'Envoi impossible : ' + String(e && e.message || e) }, 500); }
+}
+
+// 03/12/2026 : formulaire « Objectifs 2027 » des réunions managers (module objectifs-2027.js ; clé de réunion OBJ_CLE).
+// Chemins /objectifs-2027/* : init, magasin, reponse, compteur (clé de réunion) ; export, supprimer (session AR « ALL »).
+if (url.pathname.startsWith('/objectifs-2027/')) {
+return await traiterObjectifs2027({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession });
 }
 
 // Connexion d'un poste magasin : code magasin + code PIN → session magasin (≈ 13 mois). 5 essais ratés → 15 min de blocage.

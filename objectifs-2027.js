@@ -1,0 +1,179 @@
+// Objectifs 2027 : formulaire des managers (réunions managers), compteur en direct pour le diaporama,
+// export réservé à Olivier. Module autonome, appelé par worker.js pour les chemins /objectifs-2027/*.
+//
+// Accès :
+//  - formulaire (init, magasin, reponse, compteur) : « clé de réunion » = variable Cloudflare OBJ_CLE
+//    (Workers & Pages › zimbra-relay › Settings › Variables). Sans cette variable, tout est refusé.
+//    La clé est dans le QR code affiché en réunion ; elle protège notamment la liste des collaborateurs.
+//  - export / suppression : session AR « ALL » (Olivier), comme /evaluation/export-reseau.
+// Données : table D1 objectifs_2027 (une ligne par magasin, la dernière réponse remplace la précédente).
+
+const MAX_TXT = 1500;
+
+function sansAccent(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); }
+function prenomDe(ar) {
+  const t = String(ar || '').replace(/<.*?>/g, '').trim().split(/\s+/).filter(Boolean);
+  if (!t.length) return '';
+  // « Prénom NOM » (le NOM est en majuscules) ou « NOM Prénom » : on prend le mot qui n'est pas tout en majuscules
+  const mixte = t.find(x => x !== x.toUpperCase());
+  const p = mixte || t[0];
+  return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+}
+function cleOk(env, k) {
+  const a = String((env && env.OBJ_CLE) || ''), b = String(k || '');
+  if (a.length < 4 || a.length !== b.length) return false;
+  let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+async function schema(db) {
+  await db.prepare('CREATE TABLE IF NOT EXISTS objectifs_2027 (code TEXT PRIMARY KEY, magasin TEXT, region TEXT, manager TEXT, data_json TEXT NOT NULL, cree_le TEXT, maj_le TEXT, nb_maj INTEGER DEFAULT 0)').run();
+}
+const num = v => { if (v === '' || v == null) return null; const n = Number(String(v).replace(/[\s  ]/g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
+const txt = v => String(v == null ? '' : v).replace(/\s+\n/g, '\n').trim().slice(0, MAX_TXT);
+const arrondi = (v, d = 0) => v == null ? null : Math.round(v * Math.pow(10, d)) / Math.pow(10, d);
+
+// ctx : { request, env, url, corsHeaders, magasins(), suivi, verifierAr }
+export async function traiterObjectifs2027(ctx) {
+  const { request, env, url } = ctx;
+  const chemin = url.pathname.replace(/^\/objectifs-2027\//, '');
+  const cors = chemin === 'compteur' ? { ...ctx.corsHeaders, 'Access-Control-Allow-Origin': '*' } : ctx.corsHeaders;
+  const rep = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors } });
+  if (!env.DB) return rep({ ok: false, error: 'Base D1 non liée au Worker' }, 500);
+
+  const estAdminOlivier = async () => {
+    try { return (await ctx.verifierAr(request.headers.get('X-AR-Session'))) === 'ALL'; } catch (e) { return false; }
+  };
+  const magasinsTous = async () => (await ctx.magasins()).filter(m => m && m.code && !/A$/.test(String(m.code)));
+
+  try {
+    await schema(env.DB);
+
+    // ---------- Administration (Olivier) ----------
+    if (chemin === 'export' && request.method === 'GET') {
+      if (!(await estAdminOlivier())) return rep({ ok: false, error: 'Réservé à Olivier : connecte-toi.' }, 401);
+      const { results } = await env.DB.prepare('SELECT code, magasin, region, manager, data_json, cree_le, maj_le, nb_maj FROM objectifs_2027 ORDER BY region, magasin').all();
+      const lignes = (results || []).map(r => { let d = {}; try { d = JSON.parse(r.data_json || '{}'); } catch (e) { } return { code: r.code, magasin: r.magasin, region: r.region, manager: r.manager, ...d, cree_le: r.cree_le, maj_le: r.maj_le, nb_maj: r.nb_maj }; });
+      const repondus = new Set(lignes.map(l => String(l.code)));
+      const manquants = (await magasinsTous()).filter(m => !repondus.has(String(m.code))).map(m => ({ code: String(m.code), magasin: m.libelle || '', region: prenomDe(m.animateur) }));
+      return rep({ ok: true, lignes, manquants });
+    }
+    if (chemin === 'supprimer' && request.method === 'POST') {
+      if (!(await estAdminOlivier())) return rep({ ok: false, error: 'Réservé à Olivier : connecte-toi.' }, 401);
+      const b = await request.json().catch(() => ({}));
+      if (b.tous === true) { await env.DB.prepare('DELETE FROM objectifs_2027').run(); return rep({ ok: true, supprime: 'toutes les réponses' }); }
+      if (b.code) { await env.DB.prepare('DELETE FROM objectifs_2027 WHERE code = ?').bind(String(b.code)).run(); return rep({ ok: true, supprime: String(b.code) }); }
+      return rep({ ok: false, error: 'code ou tous:true requis' }, 400);
+    }
+
+    // ---------- Formulaire : clé de réunion obligatoire ----------
+    const cle = request.method === 'GET' ? url.searchParams.get('k') : null;
+    let corps = null;
+    if (request.method === 'POST') {
+      const brut = await request.text();
+      if (brut.length > 20000) return rep({ ok: false, error: 'Réponse trop volumineuse' }, 413);
+      try { corps = JSON.parse(brut); } catch (e) { return rep({ ok: false, error: 'Format invalide' }, 400); }
+    }
+    if (!cleOk(env, request.method === 'GET' ? cle : corps && corps.k)) return rep({ ok: false, code: 'CLE', error: 'Lien invalide : scanne à nouveau le QR code de la réunion.' }, 403);
+
+    if (chemin === 'init' && request.method === 'GET') {
+      const ms = await magasinsTous();
+      const groupes = new Map();
+      ms.forEach(m => { const ar = String(m.animateur || '').trim(); if (!ar) return; if (!groupes.has(ar)) groupes.set(ar, []); groupes.get(ar).push({ code: String(m.code), libelle: m.libelle || '' }); });
+      const regions = [...groupes.entries()].map(([ar, liste]) => ({ id: ar, prenom: prenomDe(ar), magasins: liste.sort((a, b) => a.libelle.localeCompare(b.libelle, 'fr')) }));
+      const nb = {}; regions.forEach(r => { nb[r.prenom] = (nb[r.prenom] || 0) + 1; });
+      regions.forEach(r => { if (nb[r.prenom] > 1) { const t = String(r.id).split(/\s+/).filter(x => x === x.toUpperCase())[0] || ''; r.prenom = r.prenom + (t ? ' ' + t.charAt(0) + '.' : ''); } });
+      regions.sort((a, b) => a.prenom.localeCompare(b.prenom, 'fr'));
+      return rep({ ok: true, regions });
+    }
+
+    if (chemin === 'magasin' && request.method === 'GET') {
+      const code = String(url.searchParams.get('code') || '').trim();
+      const m = (await magasinsTous()).find(x => String(x.code) === code);
+      if (!m) return rep({ ok: false, error: 'Magasin inconnu' }, 404);
+      const sortie = { ok: true, code, libelle: m.libelle || '', region: prenomDe(m.animateur), manager: m.manager || '', collaborateurs: [], projection2026: null, caCumul: null, partAudio: null, projectionAudio: null, mois: null };
+      try {
+        const sv = ctx.suivi && typeof ctx.suivi.statsMagasin === 'function' ? await ctx.suivi.statsMagasin(code) : null;
+        const N = sv && sv.magasin && sv.magasin.N;
+        const mm = sv && Number(String(sv.mois || '').slice(5));
+        if (N && N.P != null && mm) {
+          sortie.mois = sv.mois;
+          sortie.caCumul = arrondi(N.P / 1000);
+          sortie.projection2026 = arrondi(N.P * 12 / mm / 1000);
+          if (N.Q != null && N.P > 0) { sortie.partAudio = arrondi(N.Q / N.P * 100, 1); sortie.projectionAudio = arrondi(N.Q * 12 / mm / 1000); }
+        }
+      } catch (e) { sortie.avertissement = 'Chiffres du magasin indisponibles : saisie manuelle.'; }
+      try {
+        const mo = await env.DB.prepare('SELECT MAX(mois) AS mois FROM rh_effectif_site_mensuel WHERE code_site = ? AND site_reconnu = 1').bind(code).first();
+        if (mo && mo.mois) {
+          const { results } = await env.DB.prepare(
+            `SELECT (em.prenom || ' ' || em.nom) AS nom, em.poste FROM rh_effectif_site_mensuel es JOIN rh_effectif_mensuel em ON em.mois = es.mois AND em.matricule = es.matricule WHERE es.code_site = ? AND es.mois = ? AND es.site_reconnu = 1 ORDER BY em.nom`
+          ).bind(code, mo.mois).all();
+          sortie.collaborateurs = (results || []).map(r => ({ nom: String(r.nom || '').trim(), poste: r.poste || '' })).filter(r => r.nom);
+        }
+      } catch (e) { /* tables RH absentes : liste vide, le manager utilise « Autre » */ }
+      return rep(sortie);
+    }
+
+    if (chemin === 'reponse' && request.method === 'POST') {
+      const b = corps || {};
+      const code = String(b.code || '').trim();
+      const m = (await magasinsTous()).find(x => String(x.code) === code);
+      if (!m) return rep({ ok: false, error: 'Magasin inconnu' }, 400);
+      const manager = txt(b.manager).slice(0, 120);
+      const proj = num(b.projection2026), obj = num(b.objectif2027), aud = num(b.audio2027);
+      const erreurs = [];
+      if (manager.length < 3) erreurs.push('Nom et prénom du manager');
+      if (!(proj > 0 && proj < 100000)) erreurs.push('Projection 2026');
+      if (!(obj > 0 && obj < 100000)) erreurs.push('Objectif CA 2027');
+      if (!(aud >= 0 && aud < 100000)) erreurs.push('CA audio');
+      const energie = txt(b.energie), evenements = txt(b.evenements), rOpt = txt(b.recrutOptique), rAud = txt(b.recrutAudio);
+      if (!energie) erreurs.push('Sur quoi mettras-tu ton énergie');
+      if (!evenements) erreurs.push('Événements pouvant perturber le CA');
+      if (!rOpt) erreurs.push('Besoins en recrutement optique');
+      if (!rAud) erreurs.push('Besoins en recrutement audio');
+      const sep = b.separer || {};
+      const oui = sep.oui === true;
+      const liste = Array.isArray(sep.liste) ? sep.liste.map(x => txt(x).slice(0, 120)).filter(Boolean).slice(0, 30) : [];
+      const autre = txt(sep.autre), precisions = txt(sep.precisions);
+      if (oui && !liste.length && !autre) erreurs.push('Personnes dont tu veux te séparer');
+      if (erreurs.length) return rep({ ok: false, error: 'À compléter : ' + erreurs.join(', '), champs: erreurs }, 400);
+      const data = {
+        projection2026: arrondi(proj, 1), objectif2027: arrondi(obj, 1), audio2027: arrondi(aud, 1),
+        evolution: proj > 0 ? arrondi((obj / proj - 1) * 100, 1) : null,
+        partAudio2027: obj > 0 ? arrondi(aud / obj * 100, 1) : null,
+        base: txt(b.base), energie, evenements,
+        separer_oui: oui, separer_liste: oui ? liste : [], separer_autre: oui ? autre : '', separer_precisions: oui ? precisions : '',
+        recrut_optique: rOpt, recrut_audio: rAud,
+        projection2026_calculee: num(b.projection2026Calculee),
+      };
+      const maintenant = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO objectifs_2027 (code, magasin, region, manager, data_json, cree_le, maj_le, nb_maj) VALUES (?, ?, ?, ?, ?, ?, ?, 0) ' +
+        'ON CONFLICT(code) DO UPDATE SET magasin = excluded.magasin, region = excluded.region, manager = excluded.manager, data_json = excluded.data_json, maj_le = excluded.maj_le, nb_maj = objectifs_2027.nb_maj + 1'
+      ).bind(code, m.libelle || '', prenomDe(m.animateur), manager, JSON.stringify(data), maintenant, maintenant).run();
+      return rep({ ok: true });
+    }
+
+    if (chemin === 'compteur' && request.method === 'GET') {
+      const filtre = sansAccent(url.searchParams.get('ar') || '');
+      const jetons = filtre.split(/\s+/).filter(Boolean);
+      const ms = (await magasinsTous()).filter(m => { const a = sansAccent(m.animateur); return jetons.every(t => a.includes(t)); });
+      const codes = new Set(ms.map(m => String(m.code)));
+      const { results } = await env.DB.prepare('SELECT code, magasin, data_json, maj_le FROM objectifs_2027').all();
+      let sp = 0, so = 0, sa = 0; const repondus = [];
+      (results || []).forEach(r => {
+        if (!codes.has(String(r.code))) return;
+        let d = {}; try { d = JSON.parse(r.data_json || '{}'); } catch (e) { }
+        sp += d.projection2026 || 0; so += d.objectif2027 || 0; sa += d.audio2027 || 0;
+        repondus.push({ code: String(r.code), magasin: r.magasin, objectif: d.objectif2027, projection: d.projection2026, evolution: d.evolution, maj: r.maj_le });
+      });
+      return rep({ ok: true, total: ms.length, repondus: repondus.length, magasins: repondus,
+        sommeProjection: arrondi(sp), sommeObjectif: arrondi(so), sommeAudio: arrondi(sa),
+        evolutionMoyenne: sp > 0 ? arrondi((so / sp - 1) * 100, 1) : null, maj: new Date().toISOString() });
+    }
+
+    return rep({ ok: false, error: 'Route inconnue' }, 404);
+  } catch (e) {
+    return rep({ ok: false, error: 'Erreur serveur : ' + String(e && e.message || e) }, 500);
+  }
+}
