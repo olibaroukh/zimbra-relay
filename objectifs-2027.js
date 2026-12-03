@@ -109,6 +109,16 @@ export async function traiterObjectifs2027(ctx) {
           sortie.caCumul = arrondi(N.P / 1000);
           sortie.projection2026 = arrondi(N.P * 12 / mm / 1000);
           if (N.Q != null && N.P > 0) { sortie.partAudio = arrondi(N.Q / N.P * 100, 1); sortie.projectionAudio = arrondi(N.Q * 12 / mm / 1000); }
+          // Fiche de synthèse (cumul à fin du dernier mois enregistré) : valeurs brutes, les calculs sont faits dans le formulaire
+          const v = x => (x === null || x === undefined || !isFinite(Number(x))) ? null : Number(x);
+          sortie.fiche = {
+            mois: sv.mois, moisNum: mm,
+            caCumul: arrondi(N.P / 1000), objectifAnnuel: v(N.O) !== null ? arrondi(N.O) : null,
+            caAudio: v(N.Q) !== null ? arrondi(N.Q / 1000) : null,
+            nbVentes: v(N.U), panier: arrondi(v(N.V)), tc: arrondi(v(N.AF), 1), sop: arrondi(v(N.AC), 1), pcPct: arrondi(v(N.AD), 1),
+            mdc: arrondi(v(N.AN), 1), pm1: arrondi(v(N.W)),
+            nbProtheses: v(N.AX), pmProthese: arrondi(v(N.AZ)), depistage: arrondi(v(N.BE), 1), venteAdd: arrondi(v(N.BC), 1),
+          };
         }
       } catch (e) { sortie.avertissement = 'Chiffres du magasin indisponibles : saisie manuelle.'; }
       try {
