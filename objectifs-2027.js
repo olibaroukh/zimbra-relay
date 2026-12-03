@@ -11,6 +11,8 @@
 const MAX_TXT = 1500;
 
 function sansAccent(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); }
+// OC Mobile : repéré par le nom/concept/type du magasin dans le référentiel
+function estOcm(m) { return /\bmobile\b|\bocm\b/i.test([m.libelle, m.concept, m.type, m.statut, m.animateur, m.arSiege].join(' ')); }
 function prenomDe(ar) {
   const t = String(ar || '').replace(/<.*?>/g, '').trim().split(/\s+/).filter(Boolean);
   if (!t.length) return '';
@@ -44,7 +46,17 @@ export async function traiterObjectifs2027(ctx) {
     try { return (await ctx.verifierAr(request.headers.get('X-AR-Session'))) === 'ALL'; } catch (e) { return false; }
   };
   // Julien est animateur de magasins franchisés : exclu du formulaire et des totaux
-  const magasinsTous = async () => (await ctx.magasins()).filter(m => m && m.code && !/A$/.test(String(m.code)) && sansAccent(prenomDe(m.animateur)) !== 'julien');
+  const magasinsTous = async () => {
+    const tous = (await ctx.magasins()).filter(m => m && m.code && !/A$/.test(String(m.code)));
+    let ocm = tous.filter(estOcm);
+    // Si le référentiel ne les nomme pas « mobile », on prend les magasins sans animateur
+    if (!ocm.length) ocm = tous.filter(m => !String(m.animateur || '').trim());
+    const set = new Set(ocm.map(m => String(m.code)));
+    const sortie = tous.filter(m => set.has(String(m.code)) || (String(m.animateur || '').trim() && sansAccent(prenomDe(m.animateur)) !== 'julien'));
+    sortie.forEach(m => { m._ocm = set.has(String(m.code)); });
+    return sortie;
+  };
+  const regionDe = m => m._ocm ? 'OCM' : prenomDe(m.animateur);
 
   try {
     await schema(env.DB);
@@ -55,7 +67,7 @@ export async function traiterObjectifs2027(ctx) {
       const { results } = await env.DB.prepare('SELECT code, magasin, region, manager, data_json, cree_le, maj_le, nb_maj FROM objectifs_2027 ORDER BY region, magasin').all();
       const lignes = (results || []).map(r => { let d = {}; try { d = JSON.parse(r.data_json || '{}'); } catch (e) { } return { code: r.code, magasin: r.magasin, region: r.region, manager: r.manager, ...d, cree_le: r.cree_le, maj_le: r.maj_le, nb_maj: r.nb_maj }; });
       const repondus = new Set(lignes.map(l => String(l.code)));
-      const manquants = (await magasinsTous()).filter(m => !repondus.has(String(m.code))).map(m => ({ code: String(m.code), magasin: m.libelle || '', region: prenomDe(m.animateur) }));
+      const manquants = (await magasinsTous()).filter(m => !repondus.has(String(m.code))).map(m => ({ code: String(m.code), magasin: m.libelle || '', region: regionDe(m) }));
       return rep({ ok: true, lignes, manquants });
     }
     if (chemin === 'supprimer' && request.method === 'POST') {
@@ -79,11 +91,11 @@ export async function traiterObjectifs2027(ctx) {
     if (chemin === 'init' && request.method === 'GET') {
       const ms = await magasinsTous();
       const groupes = new Map();
-      ms.forEach(m => { const ar = String(m.animateur || '').trim(); if (!ar) return; if (!groupes.has(ar)) groupes.set(ar, []); groupes.get(ar).push({ code: String(m.code), libelle: m.libelle || '' }); });
-      const regions = [...groupes.entries()].map(([ar, liste]) => ({ id: ar, prenom: prenomDe(ar), magasins: liste.sort((a, b) => a.libelle.localeCompare(b.libelle, 'fr')) }));
+      ms.forEach(m => { const ar = m._ocm ? 'OCM' : String(m.animateur || '').trim(); if (!ar) return; if (!groupes.has(ar)) groupes.set(ar, []); groupes.get(ar).push({ code: String(m.code), libelle: m.libelle || '' }); });
+      const regions = [...groupes.entries()].map(([ar, liste]) => ({ id: ar, prenom: ar === 'OCM' ? 'OCM (OC Mobile)' : prenomDe(ar), magasins: liste.sort((a, b) => a.libelle.localeCompare(b.libelle, 'fr')) }));
       const nb = {}; regions.forEach(r => { nb[r.prenom] = (nb[r.prenom] || 0) + 1; });
-      regions.forEach(r => { if (nb[r.prenom] > 1) { const t = String(r.id).split(/\s+/).filter(x => x === x.toUpperCase())[0] || ''; r.prenom = r.prenom + (t ? ' ' + t.charAt(0) + '.' : ''); } });
-      regions.sort((a, b) => a.prenom.localeCompare(b.prenom, 'fr'));
+      regions.forEach(r => { if (r.id !== 'OCM' && nb[r.prenom] > 1) { const t = String(r.id).split(/\s+/).filter(x => x === x.toUpperCase())[0] || ''; r.prenom = r.prenom + (t ? ' ' + t.charAt(0) + '.' : ''); } });
+      regions.sort((a, b) => (a.id === 'OCM') - (b.id === 'OCM') || a.prenom.localeCompare(b.prenom, 'fr'));
       return rep({ ok: true, regions });
     }
 
@@ -91,7 +103,7 @@ export async function traiterObjectifs2027(ctx) {
       const code = String(url.searchParams.get('code') || '').trim();
       const m = (await magasinsTous()).find(x => String(x.code) === code);
       if (!m) return rep({ ok: false, error: 'Magasin inconnu' }, 404);
-      const sortie = { ok: true, code, libelle: m.libelle || '', region: prenomDe(m.animateur), manager: m.manager || '', collaborateurs: [], projection2026: null, caCumul: null, partAudio: null, projectionAudio: null, mois: null };
+      const sortie = { ok: true, code, libelle: m.libelle || '', region: regionDe(m), manager: m.manager || '', collaborateurs: [], projection2026: null, caCumul: null, partAudio: null, projectionAudio: null, mois: null };
       try {
         const sv = ctx.suivi && typeof ctx.suivi.statsMagasin === 'function' ? await ctx.suivi.statsMagasin(code) : null;
         const N = sv && sv.magasin && sv.magasin.N;
@@ -151,24 +163,27 @@ export async function traiterObjectifs2027(ctx) {
       await env.DB.prepare(
         'INSERT INTO objectifs_2027 (code, magasin, region, manager, data_json, cree_le, maj_le, nb_maj) VALUES (?, ?, ?, ?, ?, ?, ?, 0) ' +
         'ON CONFLICT(code) DO UPDATE SET magasin = excluded.magasin, region = excluded.region, manager = excluded.manager, data_json = excluded.data_json, maj_le = excluded.maj_le, nb_maj = objectifs_2027.nb_maj + 1'
-      ).bind(code, m.libelle || '', prenomDe(m.animateur), manager, JSON.stringify(data), maintenant, maintenant).run();
+      ).bind(code, m.libelle || '', regionDe(m), manager, JSON.stringify(data), maintenant, maintenant).run();
       return rep({ ok: true });
     }
 
     if (chemin === 'compteur' && request.method === 'GET') {
       const filtre = sansAccent(url.searchParams.get('ar') || '');
       const jetons = filtre.split(/\s+/).filter(Boolean);
-      const ms = (await magasinsTous()).filter(m => { const a = sansAccent(m.animateur); return jetons.every(t => a.includes(t)); });
-      const codes = new Set(ms.map(m => String(m.code)));
+      const ms = (await magasinsTous()).filter(m => { const a = sansAccent(m._ocm ? 'ocm' : m.animateur); return jetons.every(t => a.includes(t)); });
+      const parCode = new Map(ms.map(m => [String(m.code), m]));
+      const regions = {};
+      ms.forEach(m => { const r = regionDe(m); (regions[r] = regions[r] || { total: 0, repondus: 0 }).total++; });
       const { results } = await env.DB.prepare('SELECT code, magasin, data_json, maj_le FROM objectifs_2027').all();
       let sp = 0, so = 0, sa = 0; const repondus = [];
       (results || []).forEach(r => {
-        if (!codes.has(String(r.code))) return;
+        const m = parCode.get(String(r.code)); if (!m) return;
         let d = {}; try { d = JSON.parse(r.data_json || '{}'); } catch (e) { }
         sp += d.projection2026 || 0; so += d.objectif2027 || 0; sa += d.audio2027 || 0;
-        repondus.push({ code: String(r.code), magasin: r.magasin, objectif: d.objectif2027, projection: d.projection2026, evolution: d.evolution, maj: r.maj_le });
+        regions[regionDe(m)].repondus++;
+        repondus.push({ code: String(r.code), magasin: r.magasin, region: regionDe(m), objectif: d.objectif2027, projection: d.projection2026, evolution: d.evolution, maj: r.maj_le });
       });
-      return rep({ ok: true, total: ms.length, repondus: repondus.length, magasins: repondus,
+      return rep({ ok: true, total: ms.length, repondus: repondus.length, magasins: repondus, regions,
         sommeProjection: arrondi(sp), sommeObjectif: arrondi(so), sommeAudio: arrondi(sa),
         evolutionMoyenne: sp > 0 ? arrondi((so / sp - 1) * 100, 1) : null, maj: new Date().toISOString() });
     }
