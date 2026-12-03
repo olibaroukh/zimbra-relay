@@ -127,6 +127,13 @@ export async function traiterObjectifs2027(ctx) {
           const { results } = await env.DB.prepare(
             `SELECT (em.prenom || ' ' || em.nom) AS nom, em.poste FROM rh_effectif_site_mensuel es JOIN rh_effectif_mensuel em ON em.mois = es.mois AND em.matricule = es.matricule WHERE es.code_site = ? AND es.mois = ? AND es.site_reconnu = 1 ORDER BY em.nom`
           ).bind(code, mo.mois).all();
+          // ETP du magasin (même règle que le cockpit : poids 1/n sites × coefficient de temps de travail depuis janvier)
+          const sqlEtp = coef => `SELECT SUM(es.poids * ${coef}) AS etp FROM rh_effectif_site_mensuel es WHERE es.code_site = ? AND es.mois = ? AND es.site_reconnu = 1`;
+          const coefSql = `COALESCE((SELECT AVG(e.coef) FROM rh_etp_mensuel e WHERE e.matricule = ltrim(es.matricule, '0') AND e.mois >= substr(es.mois, 1, 4) || '-01' AND e.mois <= es.mois), 1)`;
+          let etp = null;
+          try { etp = await env.DB.prepare(sqlEtp(coefSql)).bind(code, mo.mois).first(); }
+          catch (e) { try { etp = await env.DB.prepare(sqlEtp('1')).bind(code, mo.mois).first(); } catch (e2) { etp = null; } }
+          if (etp && etp.etp > 0) { sortie.etp = Math.round(Number(etp.etp) * 100) / 100; sortie.etpMois = mo.mois; }
           sortie.collaborateurs = (results || []).map(r => ({ nom: String(r.nom || '').trim(), poste: r.poste || '' })).filter(r => r.nom);
         }
       } catch (e) { /* tables RH absentes : liste vide, le manager utilise « Autre » */ }
