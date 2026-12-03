@@ -43,7 +43,8 @@ export async function traiterObjectifs2027(ctx) {
   const estAdminOlivier = async () => {
     try { return (await ctx.verifierAr(request.headers.get('X-AR-Session'))) === 'ALL'; } catch (e) { return false; }
   };
-  const magasinsTous = async () => (await ctx.magasins()).filter(m => m && m.code && !/A$/.test(String(m.code)));
+  // Julien est animateur de magasins franchisés : exclu du formulaire et des totaux
+  const magasinsTous = async () => (await ctx.magasins()).filter(m => m && m.code && !/A$/.test(String(m.code)) && sansAccent(prenomDe(m.animateur)) !== 'julien');
 
   try {
     await schema(env.DB);
