@@ -60,18 +60,21 @@ export async function traiterEntretienAnnuel(ctx) {
       const sal = {};
       ((await env.DB.prepare('SELECT matricule, data_json FROM ea_salaires').all()).results || []).forEach(r => { try { sal[r.matricule] = JSON.parse(r.data_json); } catch (e) { } });
       const libelles = {}; try { (await ctx.magasins()).forEach(m => { libelles[String(m.code)] = m.libelle || ''; }); } catch (e) { }
+      // Année incomplète : le CA cumulé est projeté à fin décembre (× 12 / mois écoulés) pour comparer à l'objectif annuel
+      const nbMois = Math.min(12, Math.max(1, parseInt(String(res.mois).slice(5, 7), 10) || 12));
+      const facteurCA = 12 / nbMois;
       const lignes = [], vus = new Set();
       for (const p of Object.values(res.personnes || {})) {
         const s = sal[p.matricule]; vus.add(p.matricule);
         const codes = p.codes || [], code = codes[0] || null, mag = code ? (res.magasins || {})[code] : null;
-        const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag);
+        const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag, { facteurCA });
         const c = calculer({ poste: p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
         if (!s) c.alertes.push('Absent(e) du tableau de salaires');
         if (codes.length > 1) c.alertes.push('Plusieurs magasins (' + codes.join(', ') + ') : résultats du magasin ' + code);
         lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj } : null });
       }
       const sansRh = Object.values(sal).filter(s => !vus.has(s.matricule)).map(s => ({ matricule: s.matricule, nom: s.nom, prenom: s.prenom, magasin: s.magasin }));
-      return rep({ ok: true, mois: res.mois, annee: res.annee, cibles: CIBLES, lignes, sansRh });
+      return rep({ ok: true, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh });
     }
 
     return rep({ ok: false, error: 'Route inconnue' }, 404);
