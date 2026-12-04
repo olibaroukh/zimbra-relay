@@ -19,6 +19,7 @@ async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_validations (code TEXT PRIMARY KEY, signature_ar TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_ajouts (code TEXT NOT NULL, matricule TEXT NOT NULL, data_json TEXT NOT NULL, maj_le TEXT, PRIMARY KEY (code, matricule))').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_derogations (code TEXT PRIMARY KEY, statut TEXT NOT NULL, moyenne REAL, motif TEXT, demande_par TEXT, maj_le TEXT)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_obj_mag2027 (code TEXT PRIMARY KEY, objectif REAL NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_objectifs (code TEXT PRIMARY KEY, nb INTEGER NOT NULL, maj_le TEXT)').run();
 }
@@ -132,7 +133,7 @@ export async function traiterEntretienAnnuel(ctx) {
   if (request.headers.get('X-Store-Token') === ctx.storeSecret) { try { ar = await ctx.verifierAr(request.headers.get('X-AR-Session')); } catch (e) { } }
   if (!ar) return rep({ ok: false, error: 'Connexion animateur réseau requise.' }, 401);
   const estAdmin = ar === 'ALL';
-  if (['salaires-import', 'objectifs-import', 'etat', 'calcul', 'derogations', 'derogation-decision', 'signature-olivier'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
+  if (['salaires-import', 'objectifs-import', 'objectifs-magasins-import', 'reinitialiser', 'etat', 'calcul', 'derogations', 'derogation-decision', 'signature-olivier'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
   if (!estAdmin && chemin !== 'rechercher') {
     let codeReq = url.searchParams.get('code');
     if (!codeReq && request.method === 'POST') { const c = await request.clone().json().catch(() => ({})); codeReq = c && c.code; }
@@ -176,10 +177,34 @@ export async function traiterEntretienAnnuel(ctx) {
       return rep({ ok: true, nb: garde.length, maj });
     }
 
+    // Objectifs annuels 2027 des magasins (CA) : pas encore dans Suivi Stats au moment des entretiens → importés ici
+    if (chemin === 'objectifs-magasins-import' && request.method === 'POST') {
+      const b = await request.json();
+      const code = v => { const t = String(v == null ? '' : v).trim().toUpperCase().replace(/\.0+$/, '').replace(/^0+(?=\d)/, ''); return /^[0-9A-Z-]+$/.test(t) ? t : null; };
+      const garde = [], vus = new Set();
+      for (const l of (Array.isArray(b.lignes) ? b.lignes : [])) {
+        const c = code(l.code), n = num(l.objectif);
+        if (!c || vus.has(c) || n == null || n < 10000 || n > 100000000) continue; vus.add(c); garde.push([c, Math.round(n)]);
+      }
+      if (!garde.length) return rep({ ok: false, error: 'Aucune ligne exploitable (code magasin + objectif annuel en €)' }, 400);
+      const maj = new Date().toISOString();
+      await env.DB.prepare('DELETE FROM ea_obj_mag2027').run();
+      for (let i = 0; i < garde.length; i += 50) await env.DB.batch(garde.slice(i, i + 50).map(([c, n]) => env.DB.prepare('INSERT INTO ea_obj_mag2027 (code, objectif, maj_le) VALUES (?, ?, ?)').bind(c, n, maj)));
+      return rep({ ok: true, nb: garde.length, maj });
+    }
+    // Remise à zéro des saisies de test (entretiens, validations, ajouts, dérogations). Garde : salaires, objectifs importés, signature d'Olivier.
+    if (chemin === 'reinitialiser' && request.method === 'POST') {
+      const b = await request.json();
+      if (b.confirmation !== 'EFFACER') return rep({ ok: false, error: 'Confirmation manquante' }, 400);
+      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations']) await env.DB.prepare('DELETE FROM ' + t).run();
+      return rep({ ok: true });
+    }
+
     if (chemin === 'etat' && request.method === 'GET') {
       const r = await env.DB.prepare('SELECT COUNT(*) AS nb, MAX(maj_le) AS maj FROM ea_salaires').first();
       const o = await env.DB.prepare('SELECT COUNT(*) AS nb, MAX(maj_le) AS maj FROM ea_objectifs').first();
-      return rep({ ok: true, salaires: r ? r.nb : 0, maj: r ? r.maj : null, objectifs: o ? o.nb : 0, majObjectifs: o ? o.maj : null, cibles: CIBLES });
+      const m27 = await env.DB.prepare('SELECT COUNT(*) AS nb, MAX(maj_le) AS maj FROM ea_obj_mag2027').first();
+      return rep({ ok: true, salaires: r ? r.nb : 0, maj: r ? r.maj : null, objectifs: o ? o.nb : 0, majObjectifs: o ? o.maj : null, objMagasins: m27 ? m27.nb : 0, majObjMagasins: m27 ? m27.maj : null, cibles: CIBLES });
     }
 
     // Calcul pour tout le réseau : résultats de l'année (Suivi Stats) + salaires importés
@@ -217,7 +242,7 @@ export async function traiterEntretienAnnuel(ctx) {
           saisie: saisies[l.matricule] || null,
         };
       });
-      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, moyenne: await moyenneEquipe(env, r, code), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null });
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null });
     }
 
     // Enveloppe de l'AR : répartition libre (part fixe / part prime d'objectif) entre les personnes non expertes, dans la limite de 260 €
