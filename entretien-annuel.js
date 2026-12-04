@@ -133,6 +133,8 @@ export async function traiterEntretienAnnuel(ctx) {
   if (request.headers.get('X-Store-Token') === ctx.storeSecret) { try { ar = await ctx.verifierAr(request.headers.get('X-AR-Session')); } catch (e) { } }
   if (!ar) return rep({ ok: false, error: 'Connexion animateur réseau requise.' }, 401);
   const estAdmin = ar === 'ALL';
+  // Salaires : seuls Olivier et les animateurs réseau nommés ; les sessions « Nom <adresse> » (directeurs pays, franchisés, autres) sont refusées
+  if (!estAdmin && /@/.test(String(ar))) return rep({ ok: false, error: 'Réservé aux animateurs réseau.' }, 403);
   if (['salaires-import', 'objectifs-import', 'objectifs-magasins-import', 'reinitialiser', 'etat', 'calcul', 'derogations', 'derogation-decision', 'signature-olivier'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
   if (!estAdmin && chemin !== 'rechercher') {
     let codeReq = url.searchParams.get('code');
