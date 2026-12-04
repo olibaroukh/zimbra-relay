@@ -130,7 +130,8 @@ export async function traiterEntretienAnnuel(ctx) {
       if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
       const saisies = {};
       ((await env.DB.prepare('SELECT matricule, data_json, statut, maj_le FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = { ...JSON.parse(x.data_json), statut: x.statut, maj: x.maj_le }; } catch (e) { } });
-      const equipe = r.lignes.filter(l => (l.codes || []).map(String).includes(code)).map(l => {
+      const vueManager = url.searchParams.get('vue') === 'manager'; // le manager ne voit pas sa propre fiche : elle est traitée avec l'AR (ou Olivier)
+      const equipe = r.lignes.filter(l => (l.codes || []).map(String).includes(code)).filter(l => !(vueManager && String(l.poste || '').toLowerCase().includes('manager'))).map(l => {
         const c = l.calcul || {}, ap = l.resultats || {};
         const nouveau = !l.entree || String(l.entree).slice(0, 10) > PARAMS_ENTREE_MAX;
         return {
