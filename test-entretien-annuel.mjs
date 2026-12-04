@@ -78,7 +78,7 @@ assert.equal(rp.statsTotal, 5); assert.equal(rp.statsOk, 4); assert.equal(rp.caP
 // Projection : à fin novembre (11 mois), 92 % de l'objectif annuel au rythme du moment = objectif atteint à fin décembre
 rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 120000, ca: 111000 } }, { objectif: 1e6, ca: 920000 }, { facteurCA: 12 / 11 });
 assert.equal(rp.caPersoAtteint, true); assert.equal(rp.caMagasinAtteint, true); assert.equal(rp.projete, true);
-rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 120000, ca: 100000 } }, { objectif: 1e6, ca: 900000 }, { facteurCA: 12 / 11 });
+rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 120000, ca: 95000 } }, { objectif: 1e6, ca: 900000 }, { facteurCA: 12 / 11 });
 assert.equal(rp.caPersoAtteint, false); assert.equal(rp.caMagasinAtteint, false);
 console.log('Scénarios OK');
 
@@ -100,4 +100,14 @@ if (i > 0) {
     if (c.nouvellePrimeObj > 300.011 && c.nouvellePrimeObj > p.primeObj + 0.011) anomalies.push('prime ' + x.NOM);
   }
   console.log({ lignes: n, sansPlafond, auPlafondAvecPrimeExpert: auPlafond, avecExcedent: excedent, anomalies: anomalies.length });
+}
+
+// Prorata objectif individuel (seuil 1 100 000 €) + encaissé
+{
+  const { resultatsPersonne, prorataObjectif } = await import('./entretien-annuel-criteres.js');
+  assert.equal(prorataObjectif(550000), 0.5);
+  assert.equal(prorataObjectif(1200000), 1);
+  const r = resultatsPersonne({ poste: 'Opticien vendeur', stats: { obj: 200000, ca: 105000 } }, { objectif: 550000, ca: 500000, encaisse: 480000 });
+  assert.equal(r.objectifPerso, 100000); assert.equal(r.caPersoAtteint, true); assert.equal(r.caEncaisseTTC, 480000);
+  console.log('Prorata OK');
 }
