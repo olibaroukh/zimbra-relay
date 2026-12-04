@@ -111,3 +111,10 @@ if (i > 0) {
   assert.equal(r.objectifPerso, 200000); assert.equal(r.objectifProrata, 100000); assert.equal(r.caPersoAtteint, true); assert.equal(r.caEncaisseTTC, 480000);
   console.log('Prorata OK');
 }
+
+// Expert + cas 2 : pas d'augmentation, mais l'information est remontée au manager
+{
+  const c = calculer({ poste: 'Opticien/Vendeur', entree: '2020-01-01', heures: 39, salaire39: 3200, salaireTpsTravail: 3200, primeObj: 100 }, { caPersoAtteint: false, caMagasinAtteint: false, statsOk: 4, statsTotal: 5 });
+  assert.equal(c.montant, 0); assert.equal(c.expertCas2Bloque, true);
+  console.log('Expert cas 2 OK');
+}

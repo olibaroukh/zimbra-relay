@@ -77,6 +77,7 @@ export function calculer(personne, res, params = PARAMS) {
 
   // Salaire expert (déjà au plafond avant l'augmentation) : seul le cas 1 est en vigueur (règle d'Olivier, 4/12)
   if (personne.salaire39 != null && sortie.plafond != null && personne.salaire39 >= sortie.plafond - 0.005 && sortie.cas === 2) {
+    if (sortie.montant > 0) sortie.expertCas2Bloque = true;
     if (sortie.montant > 0) alertes.push('Salaire expert : seul le cas 1 s\'applique (objectif de CA non atteint : pas d\'augmentation)');
     sortie.montant = 0; sortie.detail = [];
   }
