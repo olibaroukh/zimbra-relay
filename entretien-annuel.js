@@ -8,6 +8,7 @@ import { resultatsPersonne, CIBLES } from './entretien-annuel-criteres.js';
 
 const PARAMS_ENTREE_MAX = PARAMS.entreeMax;
 const ENVELOPPE_AR = 260; // enveloppe discrétionnaire par animateur réseau (€ brut / mois, tous ses magasins), 4/12/2026
+const SEUIL_MOYENNE = 275000; // moyenne minimale des objectifs CA individuels 2027 (bruts, hors prorata) des collaborateurs d'un magasin
 const mat = v => { const s = String(v == null ? '' : v).trim().replace(/\.0+$/, '').replace(/^0+(?=\d)/, ''); return /^\d+$/.test(s) ? s : null; };
 const num = v => { if (v === '' || v == null) return null; const n = Number(String(v).replace(/[\s  ]/g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
 const txt = (v, max = 80) => String(v == null ? '' : v).trim().slice(0, max);
@@ -17,6 +18,8 @@ async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_saisies (code TEXT NOT NULL, matricule TEXT NOT NULL, data_json TEXT NOT NULL, statut TEXT NOT NULL DEFAULT \'brouillon\', maj_le TEXT, PRIMARY KEY (code, matricule))').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_validations (code TEXT PRIMARY KEY, signature_ar TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_ajouts (code TEXT NOT NULL, matricule TEXT NOT NULL, data_json TEXT NOT NULL, maj_le TEXT, PRIMARY KEY (code, matricule))').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_derogations (code TEXT PRIMARY KEY, statut TEXT NOT NULL, moyenne REAL, motif TEXT, demande_par TEXT, maj_le TEXT)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_objectifs (code TEXT PRIMARY KEY, nb INTEGER NOT NULL, maj_le TEXT)').run();
 }
 
@@ -101,6 +104,24 @@ function margesEnveloppe(l) {
 }
 
 // ctx : { request, env, url, corsHeaders, suivi, verifierAr, storeSecret }
+// Moyenne des objectifs bruts saisis pour les collaborateurs du magasin (hors manager, hors absents, objectif renseigné)
+async function moyenneEquipe(env, r, code) {
+  const saisies = {};
+  ((await env.DB.prepare('SELECT matricule, data_json FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = JSON.parse(x.data_json); } catch (e) { } });
+  const valeurs = [];
+  (await membres(env, r, code)).forEach(l => {
+    if (String(l.poste || '').toLowerCase().includes('manager')) return;
+    const sa = saisies[l.matricule]; if (!sa || sa.absent || sa.objectif2027 == null) return;
+    const v = Number(sa.objectif2027); if (Number.isFinite(v)) valeurs.push(v);
+  });
+  const n = valeurs.length, valeur = n ? Math.round(valeurs.reduce((a, b) => a + b, 0) / n) : null;
+  const der = await env.DB.prepare('SELECT statut, moyenne, motif, demande_par, maj_le FROM ea_derogations WHERE code = ?').bind(code).first();
+  const sous = valeur != null && valeur < SEUIL_MOYENNE;
+  // une dérogation accordée vaut pour la moyenne au moment de l'accord : si la moyenne baisse encore, il faut un nouvel accord
+  const accordee = !!(der && der.statut === 'accordee' && valeur != null && valeur >= Math.round(Number(der.moyenne) || 0));
+  return { valeur, n, seuil: SEUIL_MOYENNE, sous, ok: !sous || accordee, derogation: der ? { statut: der.statut, moyenne: der.moyenne, motif: der.motif, demandePar: der.demande_par, maj: der.maj_le } : null };
+}
+
 export async function traiterEntretienAnnuel(ctx) {
   const { request, env, url } = ctx;
   const chemin = url.pathname.replace(/^\/entretien-annuel\//, '');
@@ -111,7 +132,7 @@ export async function traiterEntretienAnnuel(ctx) {
   if (request.headers.get('X-Store-Token') === ctx.storeSecret) { try { ar = await ctx.verifierAr(request.headers.get('X-AR-Session')); } catch (e) { } }
   if (!ar) return rep({ ok: false, error: 'Connexion animateur réseau requise.' }, 401);
   const estAdmin = ar === 'ALL';
-  if (['salaires-import', 'objectifs-import', 'etat', 'calcul'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
+  if (['salaires-import', 'objectifs-import', 'etat', 'calcul', 'derogations', 'derogation-decision', 'signature-olivier'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
   if (!estAdmin && chemin !== 'rechercher') {
     let codeReq = url.searchParams.get('code');
     if (!codeReq && request.method === 'POST') { const c = await request.clone().json().catch(() => ({})); codeReq = c && c.code; }
@@ -196,7 +217,7 @@ export async function traiterEntretienAnnuel(ctx) {
           saisie: saisies[l.matricule] || null,
         };
       });
-      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null } });
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, moyenne: await moyenneEquipe(env, r, code), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null });
     }
 
     // Enveloppe de l'AR : répartition libre (part fixe / part prime d'objectif) entre les personnes non expertes, dans la limite de 260 €
@@ -293,8 +314,49 @@ export async function traiterEntretienAnnuel(ctx) {
       ((await env.DB.prepare('SELECT matricule, data_json FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = JSON.parse(x.data_json); } catch (e) { } });
       const manquants = (await membres(env, r, code)).filter(l => { const s = saisies[l.matricule]; return !(s && (s.absent || s.objectif2027 != null)); }).map(l => ((l.prenom || '') + ' ' + (l.nom || '')).trim());
       if (manquants.length) return rep({ ok: false, error: 'Objectif 2027 (ou case Absent) manquant pour : ' + manquants.join(', ') }, 409);
+      const moy = await moyenneEquipe(env, r, code);
+      if (!moy.ok) return rep({ ok: false, moyenneBasse: true, moyenne: moy.valeur, seuil: SEUIL_MOYENNE, error: 'La moyenne des objectifs individuels (' + moy.valeur + ' €) est inférieure à ' + SEUIL_MOYENNE + ' €. Seul Olivier peut accepter une moyenne plus basse : envoie-lui une demande de dérogation.' }, 409);
       await env.DB.prepare('INSERT INTO ea_validations (code, signature_ar, maj_le) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET signature_ar = excluded.signature_ar, maj_le = excluded.maj_le').bind(code, sig, new Date().toISOString()).run();
       return rep({ ok: true });
+    }
+    // Dérogation : moyenne des objectifs inférieure au seuil. L'AR (ou Olivier) demande, seul Olivier décide, avant la signature de l'AR
+    if (chemin === 'derogation-demande' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20), motif = txt(b.motif, 600);
+      if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
+      if (!motif) return rep({ ok: false, error: 'Explique pourquoi la moyenne est plus basse' }, 400);
+      if (await env.DB.prepare('SELECT 1 AS x FROM ea_validations WHERE code = ?').bind(code).first()) return rep({ ok: false, error: 'Équipe déjà validée' }, 409);
+      const r = await calculReseau(ctx, env);
+      if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
+      const moy = await moyenneEquipe(env, r, code);
+      if (moy.valeur == null) return rep({ ok: false, error: 'Aucun objectif saisi' }, 409);
+      if (!moy.sous) return rep({ ok: false, error: 'La moyenne atteint déjà le seuil' }, 409);
+      await env.DB.prepare('INSERT INTO ea_derogations (code, statut, moyenne, motif, demande_par, maj_le) VALUES (?, \'demandee\', ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET statut = \'demandee\', moyenne = excluded.moyenne, motif = excluded.motif, demande_par = excluded.demande_par, maj_le = excluded.maj_le').bind(code, moy.valeur, motif, txt(estAdmin ? 'Olivier' : ar, 80), new Date().toISOString()).run();
+      return rep({ ok: true });
+    }
+    if (chemin === 'derogations' && request.method === 'GET') {
+      const mags = ctx.magasins ? await ctx.magasins() : [];
+      const lignes = ((await env.DB.prepare("SELECT code, statut, moyenne, motif, demande_par, maj_le FROM ea_derogations WHERE statut = 'demandee' ORDER BY maj_le").all()).results || []).map(x => ({ code: x.code, libelle: (mags.find(m => String(m.code) === String(x.code)) || {}).libelle || '', moyenne: x.moyenne, motif: x.motif, demandePar: x.demande_par, maj: x.maj_le }));
+      return rep({ ok: true, seuil: SEUIL_MOYENNE, demandes: lignes });
+    }
+    if (chemin === 'derogation-decision' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20);
+      if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
+      const der = await env.DB.prepare('SELECT moyenne FROM ea_derogations WHERE code = ?').bind(code).first();
+      if (!der) return rep({ ok: false, error: 'Aucune demande pour ce magasin' }, 404);
+      await env.DB.prepare('UPDATE ea_derogations SET statut = ?, maj_le = ? WHERE code = ?').bind(b.accord === true ? 'accordee' : 'refusee', new Date().toISOString(), code).run();
+      return rep({ ok: true });
+    }
+    // Signature d'Olivier enregistrée une fois, appliquée automatiquement sur les contrats manager
+    if (chemin === 'signature-olivier' && request.method === 'POST') {
+      const b = await request.json();
+      const sig = typeof b.signature === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(b.signature) && b.signature.length <= 150000 ? b.signature : null;
+      if (!sig) return rep({ ok: false, error: 'Signature manquante' }, 400);
+      await env.DB.prepare("INSERT INTO ea_reglages (cle, valeur, maj_le) VALUES ('signature_olivier', ?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur, maj_le = excluded.maj_le").bind(sig, new Date().toISOString()).run();
+      return rep({ ok: true });
+    }
+    if (chemin === 'signature-olivier' && request.method === 'GET') {
+      const x = await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first();
+      return rep({ ok: true, signature: x ? x.valeur : null });
     }
     if (chemin === 'rouvrir' && request.method === 'POST') {
       const b = await request.json(), code = txt(b.code, 20);
