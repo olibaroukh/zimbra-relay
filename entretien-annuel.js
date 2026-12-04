@@ -14,6 +14,7 @@ const txt = (v, max = 80) => String(v == null ? '' : v).trim().slice(0, max);
 async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_salaires (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_saisies (code TEXT NOT NULL, matricule TEXT NOT NULL, data_json TEXT NOT NULL, statut TEXT NOT NULL DEFAULT \'brouillon\', maj_le TEXT, PRIMARY KEY (code, matricule))').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_validations (code TEXT PRIMARY KEY, signature_ar TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_objectifs (code TEXT PRIMARY KEY, nb INTEGER NOT NULL, maj_le TEXT)').run();
 }
 
@@ -130,6 +131,7 @@ export async function traiterEntretienAnnuel(ctx) {
       if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
       const saisies = {};
       ((await env.DB.prepare('SELECT matricule, data_json, statut, maj_le FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = { ...JSON.parse(x.data_json), statut: x.statut, maj: x.maj_le }; } catch (e) { } });
+      const val = await env.DB.prepare('SELECT signature_ar, maj_le FROM ea_validations WHERE code = ?').bind(code).first();
       const vueManager = url.searchParams.get('vue') === 'manager'; // le manager ne voit pas sa propre fiche : elle est traitée avec l'AR (ou Olivier)
       const equipe = r.lignes.filter(l => (l.codes || []).map(String).includes(code)).filter(l => !(vueManager && String(l.poste || '').toLowerCase().includes('manager'))).map(l => {
         const c = l.calcul || {}, ap = l.resultats || {};
@@ -140,10 +142,33 @@ export async function traiterEntretienAnnuel(ctx) {
           resultats: { caPersoAtteint: ap.caPersoAtteint, caMagasinAtteint: ap.caMagasinAtteint, statsOk: ap.statsOk, statsTotal: ap.statsTotal, criteres: ap.criteres, objectifPerso: ap.objectifPerso, objectifProrata: ap.objectifProrata, caPerso: ap.caPerso, caMagasin: ap.caMagasin, objectifMagasin: ap.objectifMagasin, mystere: ap.mystere, projete: ap.projete },
           augmentation: nouveau ? null : { montant: c.montant || 0, fixe: c.augFixeTpsTravail || 0, primeObj: c.augPrime || 0, expertCas2: !!c.expertCas2Bloque, motifs: [c.excedentFixe > 0 && !c.salaireDejaPlafond ? 'salaire' : null, c.excedentPrime > 0 ? 'prime' : null, c.salaireDejaPlafond ? 'expert' : null].filter(Boolean), primeExpert: c.primeExpert || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
           gratifications: nouveau ? null : gratifications(String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
+          salaireAr: vueManager || !l.salaire ? null : { heures: l.salaire.heures, salaire39: l.salaire.salaire39, primeObj: l.salaire.primeObj, nouveauSalaire39: c.nouveauSalaire39, nouvellePrimeObj: c.nouvellePrimeObj, plafond: c.plafond, salaireDejaPlafond: !!c.salaireDejaPlafond, primeDejaPlafond: !!c.primeDejaPlafond, alertes: c.alertes || [] },
           saisie: saisies[l.matricule] || null,
         };
       });
-      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles });
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null } });
+    }
+
+    // Validation de l'équipe par l'animateur réseau : signature unique, reportée sur tous les contrats de l'équipe
+    if (chemin === 'valider' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20);
+      const sig = typeof b.signatureAr === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(b.signatureAr) && b.signatureAr.length <= 150000 ? b.signatureAr : null;
+      if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
+      if (!sig) return rep({ ok: false, error: 'Signature de l\'animateur réseau manquante' }, 400);
+      const r = await calculReseau(ctx, env);
+      if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
+      const saisies = {};
+      ((await env.DB.prepare('SELECT matricule, data_json FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = JSON.parse(x.data_json); } catch (e) { } });
+      const manquants = r.lignes.filter(l => (l.codes || []).map(String).includes(code)).filter(l => { const s = saisies[l.matricule]; return !(s && (s.absent || s.objectif2027 != null)); }).map(l => ((l.prenom || '') + ' ' + (l.nom || '')).trim());
+      if (manquants.length) return rep({ ok: false, error: 'Objectif 2027 (ou case Absent) manquant pour : ' + manquants.join(', ') }, 409);
+      await env.DB.prepare('INSERT INTO ea_validations (code, signature_ar, maj_le) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET signature_ar = excluded.signature_ar, maj_le = excluded.maj_le').bind(code, sig, new Date().toISOString()).run();
+      return rep({ ok: true });
+    }
+    if (chemin === 'rouvrir' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20);
+      if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
+      await env.DB.prepare('DELETE FROM ea_validations WHERE code = ?').bind(code).run();
+      return rep({ ok: true });
     }
 
     // Enregistrement de la saisie d'une personne (objectif CA individuel 2027, bilan, Réussir 2027, motifs de modification)
@@ -151,17 +176,20 @@ export async function traiterEntretienAnnuel(ctx) {
       const b = await request.json();
       const code = txt(b.code, 20), m = mat(b.matricule);
       if (!code || !m) return rep({ ok: false, error: 'Code magasin ou matricule manquant' }, 400);
-      const ancienne = await env.DB.prepare('SELECT statut FROM ea_saisies WHERE code = ? AND matricule = ?').bind(code, m).first();
-      if (ancienne && ancienne.statut === 'valide' && !b.parAr) return rep({ ok: false, error: 'Saisie déjà validée par l\'animateur réseau : le manager ne peut plus la modifier' }, 409);
+      const ancienne = await env.DB.prepare('SELECT statut, data_json FROM ea_saisies WHERE code = ? AND matricule = ?').bind(code, m).first();
+      const valide = !!(await env.DB.prepare('SELECT 1 AS x FROM ea_validations WHERE code = ?').bind(code).first());
+      let avant = {}; try { avant = ancienne ? JSON.parse(ancienne.data_json) : {}; } catch (e) { }
+      const parAr = b.parAr === true; // l'AR (ou Olivier) peut tout modifier ; le manager ne touche plus à l'objectif ni aux corrections une fois l'équipe validée
       const motifs = {}; Object.entries(b.motifs || {}).slice(0, 20).forEach(([k, v]) => { motifs[txt(k, 40)] = txt(v, 500); });
       const champs = {}; Object.entries(b.champs || {}).slice(0, 30).forEach(([k, v]) => { champs[txt(k, 40)] = txt(v, 4000); });
       const sig = v => (typeof v === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(v) && v.length <= 150000) ? v : null;
       const signatures = { collab: sig(b.signatures && b.signatures.collab), manager: sig(b.signatures && b.signatures.manager) };
       const data = { absent: !!b.absent, objectif2027: num(b.objectif2027), champs, corrections: (b.corrections && typeof b.corrections === 'object') ? Object.fromEntries(Object.entries(b.corrections).slice(0, 20).map(([k, v]) => [txt(k, 40), num(v)])) : {}, motifs, signatures };
+      if (valide && !parAr) { data.objectif2027 = avant.objectif2027 == null ? null : avant.objectif2027; data.corrections = avant.corrections || {}; data.motifs = avant.motifs || {}; }
       if (data.objectif2027 != null && (data.objectif2027 < 0 || data.objectif2027 > 5e6)) return rep({ ok: false, error: 'Objectif hors limites' }, 400);
       for (const k of Object.keys(data.corrections)) if (!data.motifs[k]) return rep({ ok: false, error: 'Explication obligatoire pour « ' + k + ' » modifié' }, 400);
       const maj = new Date().toISOString();
-      const statut = ancienne && ancienne.statut === 'valide' ? 'valide' : (data.absent ? 'absent' : (data.signatures.collab && data.signatures.manager ? 'signe' : 'brouillon'));
+      const statut = data.absent ? 'absent' : (data.signatures.collab && data.signatures.manager ? 'signe' : 'brouillon');
       await env.DB.prepare('INSERT INTO ea_saisies (code, matricule, data_json, statut, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code, matricule) DO UPDATE SET data_json = excluded.data_json, statut = excluded.statut, maj_le = excluded.maj_le').bind(code, m, JSON.stringify(data), statut, maj).run();
       return rep({ ok: true, maj, statut });
     }
