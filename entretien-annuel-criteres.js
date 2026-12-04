@@ -42,11 +42,14 @@ const norm = s => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g
 export const estAudio = poste => ['audioprothesiste', 'technicien audio'].includes(norm(poste));
 
 // Résultats d'une personne pour calculer() : personne = { poste, stats }, mag = résultats du magasin (resultatsAnnuels().magasins[code])
-export function resultatsPersonne(personne, mag) {
+// opts.facteurCA : projection à fin d'année du CA cumulé (12 / nb de mois écoulés ; 1 quand l'année est complète).
+// Il ne s'applique qu'aux comparaisons de CA à l'objectif annuel ; les critères stat (taux, paniers) sont déjà des moyennes.
+export function resultatsPersonne(personne, mag, opts) {
+  const f = opts && opts.facteurCA > 0 ? opts.facteurCA : 1;
   const s = personne.stats || {}, a = s.audio || {};
   const manager = norm(personne.poste) === 'manager';
-  const caMagasinAtteint = !!(mag && nz(mag.objectif) && nz(mag.ca) != null && mag.ca >= mag.objectif);
-  const caPersoAtteint = nz(s.obj) != null && nz(s.ca) != null && s.obj > 0 && s.ca >= s.obj;
+  const caMagasinAtteint = !!(mag && nz(mag.objectif) && nz(mag.ca) != null && mag.ca * f >= mag.objectif);
+  const caPersoAtteint = nz(s.obj) != null && nz(s.ca) != null && s.obj > 0 && s.ca * f >= s.obj;
   const evol = evolCaAudio(mag);
   let criteres;
   if (manager) criteres = [...criteresOptique(mag && mag.optique), ...criteresAudio(mag && mag.audio, evol)];
@@ -55,6 +58,6 @@ export function resultatsPersonne(personne, mag) {
   return {
     caPersoAtteint, caMagasinAtteint, criteres, statsOk: criteres.filter(c => c.ok).length, statsTotal: criteres.length,
     mystere: manager && mag ? nz(mag.mystere) : null, caEncaisseTTC: null,
-    objectifPerso: nz(s.obj), caPerso: nz(s.ca), objectifMagasin: mag ? nz(mag.objectif) : null, caMagasin: mag ? nz(mag.ca) : null,
+    objectifPerso: nz(s.obj), caPerso: nz(s.ca) == null ? null : nz(s.ca) * f, objectifMagasin: mag ? nz(mag.objectif) : null, caMagasin: mag && nz(mag.ca) != null ? mag.ca * f : null, projete: f !== 1,
   };
 }

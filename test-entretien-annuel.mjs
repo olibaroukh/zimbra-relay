@@ -49,6 +49,11 @@ let rp = resultatsPersonne({ poste: 'Manager', stats: { obj: 500000, ca: 400000 
 assert.equal(rp.statsOk, 10); assert.equal(rp.caMagasinAtteint, true); assert.equal(rp.caPersoAtteint, false); assert.equal(rp.mystere, 80);
 rp = resultatsPersonne({ poste: 'Audioprothésiste', stats: { obj: 1, ca: 2, depistage: 20, audio: { panier: 2300, garantie: 70, ventesAdd: 11 } } }, mag);
 assert.equal(rp.statsTotal, 5); assert.equal(rp.statsOk, 4); assert.equal(rp.caPersoAtteint, true);
+// Projection : à fin novembre (11 mois), 92 % de l'objectif annuel au rythme du moment = objectif atteint à fin décembre
+rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 120000, ca: 111000 } }, { objectif: 1e6, ca: 920000 }, { facteurCA: 12 / 11 });
+assert.equal(rp.caPersoAtteint, true); assert.equal(rp.caMagasinAtteint, true); assert.equal(rp.projete, true);
+rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 120000, ca: 100000 } }, { objectif: 1e6, ca: 900000 }, { facteurCA: 12 / 11 });
+assert.equal(rp.caPersoAtteint, false); assert.equal(rp.caMagasinAtteint, false);
 console.log('Scénarios OK');
 
 const i = process.argv.indexOf('--excel');
