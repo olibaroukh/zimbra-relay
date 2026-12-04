@@ -48,6 +48,19 @@ async function calculReseau(ctx, env) {
   return { ok: true, succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh };
 }
 
+// Tableau des gratifications du contrat (cas 1 / cas 2) avec, pour chaque ligne, le résultat réel et si elle est acquise
+function gratifications(manager, r, casRetenu) {
+  const P = manager ? PARAMS.manager : PARAMS.collab;
+  const caPerso = { id: 'caPerso', libelle: 'Chiffre d\'affaires annuel individuel totalement réalisé', reel: r.caPerso, objectif: r.objectifProrata != null ? r.objectifProrata : r.objectifPerso, objectifBrut: r.objectifPerso, unite: '€', ok: !!r.caPersoAtteint };
+  const caMag = { id: 'caMagasin', libelle: 'Chiffre d\'affaires annuel du magasin totalement réalisé', reel: r.caMagasin, objectif: r.objectifMagasin, unite: '€', ok: !!r.caMagasinAtteint };
+  const stats = { id: 'stats', libelle: P.statsRequis + ' des ' + P.statsTotal + ' critères de stat ' + (manager ? 'du magasin' : 'individuelles') + ' totalement réalisés', reel: r.statsOk, objectif: P.statsRequis, sur: P.statsTotal, unite: 'critères', ok: (r.statsOk || 0) >= P.statsRequis, criteres: r.criteres };
+  if (manager) {
+    const myst = { id: 'mystere', libelle: 'Client mystère supérieur ou égal à ' + P.mystereSeuil + '/100', reel: r.mystere, objectif: P.mystereSeuil, unite: '/100', ok: r.mystere != null && r.mystere >= P.mystereSeuil };
+    return { casRetenu, cas1: [{ ...caMag, montant: P.cas1 }], cas2: [{ ...caPerso, montant: P.caPerso }, { ...stats, montant: P.stats }, { ...myst, montant: P.mystere }], totalCas2: P.caPerso + P.stats + P.mystere, labelCas1: 'Cas 1 : l\'objectif de CA du magasin est réalisé', labelCas2: 'Cas 2 : l\'objectif de CA du magasin n\'est pas réalisé' };
+  }
+  return { casRetenu, cas1: [{ ...caPerso, montant: P.cas1 }], cas2: [{ ...caMag, montant: P.caMagasin }, { ...stats, montant: P.stats }], totalCas2: P.caMagasin + P.stats, labelCas1: 'Cas 1 : l\'objectif de CA personnel est réalisé', labelCas2: 'Cas 2 : l\'objectif de CA personnel n\'est pas réalisé' };
+}
+
 // ctx : { request, env, url, corsHeaders, suivi, verifierAr, storeSecret }
 export async function traiterEntretienAnnuel(ctx) {
   const { request, env, url } = ctx;
@@ -124,7 +137,8 @@ export async function traiterEntretienAnnuel(ctx) {
           matricule: l.matricule, nom: l.nom, prenom: l.prenom, poste: l.poste, entree: l.entree, nouveau,
           manager: String(l.poste || '').toLowerCase().includes('manager'),
           resultats: { caPersoAtteint: ap.caPersoAtteint, caMagasinAtteint: ap.caMagasinAtteint, statsOk: ap.statsOk, statsTotal: ap.statsTotal, criteres: ap.criteres, objectifPerso: ap.objectifPerso, objectifProrata: ap.objectifProrata, caPerso: ap.caPerso, caMagasin: ap.caMagasin, objectifMagasin: ap.objectifMagasin, mystere: ap.mystere, projete: ap.projete },
-          augmentation: nouveau ? null : { montant: c.montant || 0, fixe: c.augFixeTpsTravail || 0, primeObj: c.augPrime || 0, motifs: [c.excedentFixe > 0 && !c.salaireDejaPlafond ? 'salaire' : null, c.excedentPrime > 0 ? 'prime' : null, c.salaireDejaPlafond ? 'expert' : null].filter(Boolean), primeExpert: c.primeExpert || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
+          augmentation: nouveau ? null : { montant: c.montant || 0, fixe: c.augFixeTpsTravail || 0, primeObj: c.augPrime || 0, expertCas2: !!c.expertCas2Bloque, motifs: [c.excedentFixe > 0 && !c.salaireDejaPlafond ? 'salaire' : null, c.excedentPrime > 0 ? 'prime' : null, c.salaireDejaPlafond ? 'expert' : null].filter(Boolean), primeExpert: c.primeExpert || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
+          gratifications: nouveau ? null : gratifications(String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
           saisie: saisies[l.matricule] || null,
         };
       });
@@ -139,12 +153,16 @@ export async function traiterEntretienAnnuel(ctx) {
       const ancienne = await env.DB.prepare('SELECT statut FROM ea_saisies WHERE code = ? AND matricule = ?').bind(code, m).first();
       if (ancienne && ancienne.statut === 'valide' && !b.parAr) return rep({ ok: false, error: 'Saisie déjà validée par l\'animateur réseau : le manager ne peut plus la modifier' }, 409);
       const motifs = {}; Object.entries(b.motifs || {}).slice(0, 20).forEach(([k, v]) => { motifs[txt(k, 40)] = txt(v, 500); });
-      const data = { objectif2027: num(b.objectif2027), bilan: txt(b.bilan, 4000), reussir: txt(b.reussir, 4000), corrections: (b.corrections && typeof b.corrections === 'object') ? Object.fromEntries(Object.entries(b.corrections).slice(0, 20).map(([k, v]) => [txt(k, 40), num(v)])) : {}, motifs };
+      const champs = {}; Object.entries(b.champs || {}).slice(0, 30).forEach(([k, v]) => { champs[txt(k, 40)] = txt(v, 4000); });
+      const sig = v => (typeof v === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(v) && v.length <= 150000) ? v : null;
+      const signatures = { collab: sig(b.signatures && b.signatures.collab), manager: sig(b.signatures && b.signatures.manager) };
+      const data = { absent: !!b.absent, objectif2027: num(b.objectif2027), champs, corrections: (b.corrections && typeof b.corrections === 'object') ? Object.fromEntries(Object.entries(b.corrections).slice(0, 20).map(([k, v]) => [txt(k, 40), num(v)])) : {}, motifs, signatures };
       if (data.objectif2027 != null && (data.objectif2027 < 0 || data.objectif2027 > 5e6)) return rep({ ok: false, error: 'Objectif hors limites' }, 400);
       for (const k of Object.keys(data.corrections)) if (!data.motifs[k]) return rep({ ok: false, error: 'Explication obligatoire pour « ' + k + ' » modifié' }, 400);
       const maj = new Date().toISOString();
-      await env.DB.prepare('INSERT INTO ea_saisies (code, matricule, data_json, statut, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code, matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le').bind(code, m, JSON.stringify(data), ancienne ? ancienne.statut : 'brouillon', maj).run();
-      return rep({ ok: true, maj });
+      const statut = ancienne && ancienne.statut === 'valide' ? 'valide' : (data.absent ? 'absent' : (data.signatures.collab && data.signatures.manager ? 'signe' : 'brouillon'));
+      await env.DB.prepare('INSERT INTO ea_saisies (code, matricule, data_json, statut, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code, matricule) DO UPDATE SET data_json = excluded.data_json, statut = excluded.statut, maj_le = excluded.maj_le').bind(code, m, JSON.stringify(data), statut, maj).run();
+      return rep({ ok: true, maj, statut });
     }
 
     return rep({ ok: false, error: 'Route inconnue' }, 404);
