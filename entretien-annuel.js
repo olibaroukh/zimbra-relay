@@ -1,6 +1,6 @@
 // Entretien annuel (janvier) : salaires importés (réservés à Olivier), résultats de l'année lus dans Suivi Stats,
 // calcul des augmentations. Module appelé par worker.js pour les chemins /entretien-annuel/*.
-// Étape 1 (4 décembre 2026) : tout est réservé à la session AR « ALL » (Olivier). Le manager ne voit jamais un salaire.
+// Accès (4/12/2026) : Olivier (session « ALL ») et les animateurs réseau pour les magasins de leur périmètre ; imports et calcul réseau = Olivier seul. Le manager ne voit jamais un salaire.
 // Données : table D1 ea_salaires (une ligne par matricule, remplacée à chaque import).
 
 import { calculer, POSTE_EXCEL, PARAMS } from './entretien-annuel-calcul.js';
@@ -106,11 +106,17 @@ export async function traiterEntretienAnnuel(ctx) {
   const chemin = url.pathname.replace(/^\/entretien-annuel\//, '');
   const rep = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...ctx.corsHeaders } });
   if (!env.DB) return rep({ ok: false, error: 'Base D1 non liée au Worker' }, 500);
-  const admin = async () => {
-    if (request.headers.get('X-Store-Token') !== ctx.storeSecret) return false;
-    try { return (await ctx.verifierAr(request.headers.get('X-AR-Session'))) === 'ALL'; } catch (e) { return false; }
-  };
-  if (!(await admin())) return rep({ ok: false, error: 'Réservé à Olivier : connecte-toi.' }, 401);
+  // Accès : Olivier (session « ALL ») et les animateurs réseau, limités aux magasins de leur périmètre ; le manager n'a pas d'accès direct
+  let ar = null;
+  if (request.headers.get('X-Store-Token') === ctx.storeSecret) { try { ar = await ctx.verifierAr(request.headers.get('X-AR-Session')); } catch (e) { } }
+  if (!ar) return rep({ ok: false, error: 'Connexion animateur réseau requise.' }, 401);
+  const estAdmin = ar === 'ALL';
+  if (['salaires-import', 'objectifs-import', 'etat', 'calcul'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
+  if (!estAdmin && chemin !== 'rechercher') {
+    let codeReq = url.searchParams.get('code');
+    if (!codeReq && request.method === 'POST') { const c = await request.clone().json().catch(() => ({})); codeReq = c && c.code; }
+    if (!codeReq || !(ctx.autoriseMagasin && await ctx.autoriseMagasin(ar, String(codeReq).trim()))) return rep({ ok: false, error: 'Magasin hors de votre périmètre.' }, 403);
+  }
 
   try {
     await schema(env.DB);
@@ -214,6 +220,32 @@ export async function traiterEntretienAnnuel(ctx) {
       d.enveloppe = fixe > 0 || prime > 0 ? { fixe, prime } : null;
       await env.DB.prepare('INSERT INTO ea_saisies (code, matricule, data_json, statut, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code, matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le').bind(code, m, JSON.stringify(d), ex ? ex.statut : 'brouillon', new Date().toISOString()).run();
       return rep({ ok: true, enveloppe: await enveloppeAr(ctx, env, code) });
+    }
+
+    // Envoi du contrat signé (PDF fabriqué par la page) au magasin et à l'animateur réseau : équipe validée + entretien signé obligatoires
+    if (chemin === 'envoyer' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20), m = String(b.matricule || '');
+      const pdf = typeof b.pdfBase64 === 'string' && /^[A-Za-z0-9+/=]+$/.test(b.pdfBase64) && b.pdfBase64.length < 6e6 ? b.pdfBase64 : null;
+      if (!code || !m || !pdf) return rep({ ok: false, error: 'Contrat PDF manquant' }, 400);
+      const val = await env.DB.prepare('SELECT 1 AS x FROM ea_validations WHERE code = ?').bind(code).first();
+      if (!val) return rep({ ok: false, error: 'L\'équipe doit d\'abord être validée par l\'animateur réseau' }, 409);
+      const ex = await env.DB.prepare('SELECT data_json, statut FROM ea_saisies WHERE code = ? AND matricule = ?').bind(code, m).first();
+      if (!ex || ex.statut !== 'signe') return rep({ ok: false, error: 'Le contrat doit être signé par le collaborateur et le manager' }, 409);
+      let mags = []; try { mags = await ctx.magasins(); } catch (e) { }
+      const mag = mags.find(x => String(x.code) === code) || {};
+      const dest = [...new Set([mag.email, mag.animateurEmail].filter(Boolean))];
+      if (!dest.length) return rep({ ok: false, error: 'Aucune adresse mail (magasin ou animateur) dans le référentiel' }, 422);
+      if (!ctx.envoyerMail) return rep({ ok: false, error: 'Envoi de mail indisponible' }, 503);
+      const nom = txt(b.nom, 80) || 'collaborateur', fichier = txt(b.filename, 120).replace(/[^\w .()-]/g, '_') || 'Contrat annuel 2027.pdf';
+      const sujet = 'Contrat annuel 2027 signé — ' + nom + ' — ' + (mag.libelle || code);
+      const corps = '<p>Bonjour,</p><p>Veuillez trouver ci-joint le contrat annuel 2027 signé de <b>' + nom.replace(/[<>&]/g, '') + '</b> (' + String(mag.libelle || code).replace(/[<>&]/g, '') + ').</p><p>Cordialement,<br>Suivi Managers — Optical Center</p>';
+      const erreurs = [];
+      for (const to of dest) { try { await ctx.envoyerMail({ to, subject: sujet, bodyHtml: corps, pdfBase64: pdf, filename: fichier }); } catch (e) { erreurs.push(to + ' : ' + String(e && e.message || e)); } }
+      if (erreurs.length === dest.length) return rep({ ok: false, error: 'Envoi impossible : ' + erreurs.join(' ; ') }, 502);
+      let d = {}; try { d = JSON.parse(ex.data_json); } catch (e) { }
+      d.envoyeLe = new Date().toISOString(); d.envoyeA = dest;
+      await env.DB.prepare('UPDATE ea_saisies SET data_json = ? WHERE code = ? AND matricule = ?').bind(JSON.stringify(d), code, m).run();
+      return rep({ ok: true, envoyeA: dest, erreurs });
     }
 
     // Personne oubliée de la liste : recherche dans tout le réseau (succursales), ajout à un magasin, ajout à la main, retrait
