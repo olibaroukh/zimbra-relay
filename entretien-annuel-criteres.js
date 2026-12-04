@@ -44,12 +44,19 @@ export const estAudio = poste => ['audioprothesiste', 'technicien audio'].includ
 // Résultats d'une personne pour calculer() : personne = { poste, stats }, mag = résultats du magasin (resultatsAnnuels().magasins[code])
 // opts.facteurCA : projection à fin d'année du CA cumulé (12 / nb de mois écoulés ; 1 quand l'année est complète).
 // Il ne s'applique qu'aux comparaisons de CA à l'objectif annuel ; les critères stat (taux, paniers) sont déjà des moyennes.
+// Prorata de l'objectif individuel, utilisé UNIQUEMENT pour tester l'atteinte (l'objectif noté reste brut).
+// Résultats 2026 : seuil 1 000 000 € (contrat 2026) ; contrats 2027 : 1 100 000 €.
+export const SEUIL_PRORATA = { 2026: 1000000, 2027: 1100000 };
+export function prorataObjectif(objMag, seuil = SEUIL_PRORATA[2026]) { return nz(objMag) != null && objMag > 0 && objMag < seuil ? objMag / seuil : 1; }
+
 export function resultatsPersonne(personne, mag, opts) {
   const f = opts && opts.facteurCA > 0 ? opts.facteurCA : 1;
   const s = personne.stats || {}, a = s.audio || {};
   const manager = norm(personne.poste) === 'manager';
   const caMagasinAtteint = !!(mag && nz(mag.objectif) && nz(mag.ca) != null && mag.ca * f >= mag.objectif);
-  const caPersoAtteint = nz(s.obj) != null && nz(s.ca) != null && s.obj > 0 && s.ca * f >= s.obj;
+  const pro = prorataObjectif(mag && mag.objectif, opts && opts.seuilProrata);
+  const objProrata = nz(s.obj) == null ? null : s.obj * pro;
+  const caPersoAtteint = objProrata != null && nz(s.ca) != null && objProrata > 0 && s.ca * f >= objProrata;
   const evol = evolCaAudio(mag);
   let criteres;
   if (manager) criteres = [...criteresOptique(mag && mag.optique), ...criteresAudio(mag && mag.audio, evol)];
@@ -57,7 +64,7 @@ export function resultatsPersonne(personne, mag, opts) {
   else criteres = criteresOptique({ tc: s.tc, panier: s.panier, sop: s.sop, pcPct: s.pcPct, pcEur: s.pcEur, mdc: s.mdc, pm1: s.pm1 });
   return {
     caPersoAtteint, caMagasinAtteint, criteres, statsOk: criteres.filter(c => c.ok).length, statsTotal: criteres.length,
-    mystere: manager && mag ? nz(mag.mystere) : null, caEncaisseTTC: null,
-    objectifPerso: nz(s.obj), caPerso: nz(s.ca) == null ? null : nz(s.ca) * f, objectifMagasin: mag ? nz(mag.objectif) : null, caMagasin: mag && nz(mag.ca) != null ? mag.ca * f : null, projete: f !== 1,
+    mystere: manager && mag ? nz(mag.mystere) : null, caEncaisseTTC: mag && nz(mag.encaisse) != null ? mag.encaisse * f : null,
+    objectifPerso: nz(s.obj), prorata: pro, objectifProrata: objProrata, caPerso: nz(s.ca) == null ? null : nz(s.ca) * f, objectifMagasin: mag ? nz(mag.objectif) : null, caMagasin: mag && nz(mag.ca) != null ? mag.ca * f : null, projete: f !== 1,
   };
 }
