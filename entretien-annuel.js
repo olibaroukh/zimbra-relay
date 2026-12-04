@@ -7,6 +7,7 @@ import { calculer, POSTE_EXCEL, PARAMS } from './entretien-annuel-calcul.js';
 import { resultatsPersonne, CIBLES } from './entretien-annuel-criteres.js';
 
 const PARAMS_ENTREE_MAX = PARAMS.entreeMax;
+const ENVELOPPE_AR = 260; // enveloppe discrétionnaire par animateur réseau (€ brut / mois, tous ses magasins), 4/12/2026
 const mat = v => { const s = String(v == null ? '' : v).trim().replace(/\.0+$/, '').replace(/^0+(?=\d)/, ''); return /^\d+$/.test(s) ? s : null; };
 const num = v => { if (v === '' || v == null) return null; const n = Number(String(v).replace(/[\s  ]/g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
 const txt = (v, max = 80) => String(v == null ? '' : v).trim().slice(0, max);
@@ -77,6 +78,28 @@ async function membres(env, r, code) {
   return out;
 }
 
+// Enveloppe de l'animateur réseau : total déjà réparti sur tous les magasins du même AR
+async function enveloppeAr(ctx, env, code, sauf) {
+  let mags = []; try { mags = await ctx.magasins(); } catch (e) { }
+  const ar = (mags.find(m => String(m.code) === String(code)) || {}).animateur || '';
+  const codes = new Set(mags.filter(m => ar && (m.animateur || '') === ar).map(m => String(m.code)));
+  codes.add(String(code));
+  let utilise = 0;
+  ((await env.DB.prepare('SELECT code, matricule, data_json FROM ea_saisies').all()).results || []).forEach(x => {
+    if (!codes.has(String(x.code)) || (sauf && x.code === sauf.code && x.matricule === sauf.matricule)) return;
+    try { const e = JSON.parse(x.data_json).enveloppe; if (e) utilise += (e.fixe || 0) + (e.prime || 0); } catch (er) { }
+  });
+  return { ar, plafond: ENVELOPPE_AR, utilise: Math.round(utilise * 100) / 100 };
+}
+// Marges d'une personne : jamais au-delà du plafond de salaire ni de la prime d'objectif maximale (après son augmentation calculée) ; experts exclus
+function margesEnveloppe(l) {
+  const c = l.calcul || {};
+  if (l.manuel) return { eligible: true, fixe: null, prime: null, motif: 'personne saisie à la main : plafonds non vérifiés' };
+  if (c.salaireDejaPlafond) return { eligible: false, fixe: 0, prime: 0, motif: 'salaire expert déjà atteint' };
+  const sal = c.nouveauSalaire39, pl = c.plafond, pr = c.nouvellePrimeObj;
+  return { eligible: true, fixe: pl != null && sal != null ? Math.max(0, Math.round((pl - sal) * 100) / 100) : null, prime: pr != null ? Math.max(0, Math.round((PARAMS.primeObjMax - pr) * 100) / 100) : null, motif: pl == null || sal == null ? 'salaire inconnu : plafond non vérifié' : null };
+}
+
 // ctx : { request, env, url, corsHeaders, suivi, verifierAr, storeSecret }
 export async function traiterEntretienAnnuel(ctx) {
   const { request, env, url } = ctx;
@@ -135,7 +158,11 @@ export async function traiterEntretienAnnuel(ctx) {
     // Calcul pour tout le réseau : résultats de l'année (Suivi Stats) + salaires importés
     if (chemin === 'calcul' && request.method === 'GET') {
       const r = await calculReseau(ctx, env);
-      return r.erreur ? rep({ ok: false, error: r.erreur }, r.statut) : rep(r);
+      if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
+      const envs = {};
+      ((await env.DB.prepare('SELECT matricule, data_json FROM ea_saisies').all()).results || []).forEach(x => { try { const e = JSON.parse(x.data_json).enveloppe; if (e) envs[x.matricule] = e; } catch (er) { } });
+      r.lignes.forEach(l => { if (envs[l.matricule]) l.enveloppe = envs[l.matricule]; });
+      return rep(r);
     }
 
     // Écran manager : équipe d'un magasin, SANS salaire (uniquement augmentation / primes calculées) + saisies déjà enregistrées
@@ -159,10 +186,34 @@ export async function traiterEntretienAnnuel(ctx) {
           gratifications: (nouveau || l.manuel) ? null : gratifications(String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
           salaireAr: vueManager || !l.salaire ? null : { heures: l.salaire.heures, salaire39: l.salaire.salaire39, primeObj: l.salaire.primeObj, nouveauSalaire39: c.nouveauSalaire39, nouvellePrimeObj: c.nouvellePrimeObj, plafond: c.plafond, salaireDejaPlafond: !!c.salaireDejaPlafond, primeDejaPlafond: !!c.primeDejaPlafond, alertes: c.alertes || [] },
           ajoute: !!l.ajoute, manuel: !!l.manuel,
+          enveloppeMarges: vueManager ? null : margesEnveloppe(l),
           saisie: saisies[l.matricule] || null,
         };
       });
-      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null } });
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null } });
+    }
+
+    // Enveloppe de l'AR : répartition libre (part fixe / part prime d'objectif) entre les personnes non expertes, dans la limite de 260 €
+    if (chemin === 'enveloppe' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20), m = String(b.matricule || '');
+      const fixe = Math.round((num(b.fixe) || 0) * 100) / 100, prime = Math.round((num(b.prime) || 0) * 100) / 100;
+      if (!code || !m) return rep({ ok: false, error: 'Paramètres manquants' }, 400);
+      if (fixe < 0 || prime < 0) return rep({ ok: false, error: 'Montants négatifs impossibles' }, 400);
+      const r = await calculReseau(ctx, env);
+      if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
+      const l = (await membres(env, r, code)).find(x => String(x.matricule) === m);
+      if (!l) return rep({ ok: false, error: 'Personne absente de cette équipe' }, 404);
+      const mg = margesEnveloppe(l);
+      if ((fixe > 0 || prime > 0) && !mg.eligible) return rep({ ok: false, error: 'Salaire expert déjà atteint : rien à prendre sur l\'enveloppe' }, 409);
+      if (mg.fixe != null && fixe > mg.fixe + 0.005) return rep({ ok: false, error: 'Dépasserait le plafond de salaire : ' + mg.fixe + ' € maximum sur le fixe' }, 409);
+      if (mg.prime != null && prime > mg.prime + 0.005) return rep({ ok: false, error: 'Dépasserait la prime d\'objectif maximale : ' + mg.prime + ' € maximum sur la prime' }, 409);
+      const env0 = await enveloppeAr(ctx, env, code, { code, matricule: m });
+      if (env0.utilise + fixe + prime > ENVELOPPE_AR + 0.005) return rep({ ok: false, error: 'Enveloppe dépassée : ' + Math.round((ENVELOPPE_AR - env0.utilise) * 100) / 100 + ' € disponibles au maximum pour cette personne (enveloppe de ' + ENVELOPPE_AR + ' € par animateur réseau)' }, 409);
+      const ex = await env.DB.prepare('SELECT data_json, statut FROM ea_saisies WHERE code = ? AND matricule = ?').bind(code, m).first();
+      let d = {}; try { d = ex ? JSON.parse(ex.data_json) : {}; } catch (e) { }
+      d.enveloppe = fixe > 0 || prime > 0 ? { fixe, prime } : null;
+      await env.DB.prepare('INSERT INTO ea_saisies (code, matricule, data_json, statut, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code, matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le').bind(code, m, JSON.stringify(d), ex ? ex.statut : 'brouillon', new Date().toISOString()).run();
+      return rep({ ok: true, enveloppe: await enveloppeAr(ctx, env, code) });
     }
 
     // Personne oubliée de la liste : recherche dans tout le réseau (succursales), ajout à un magasin, ajout à la main, retrait
@@ -233,7 +284,7 @@ export async function traiterEntretienAnnuel(ctx) {
       const champs = {}; Object.entries(b.champs || {}).slice(0, 30).forEach(([k, v]) => { champs[txt(k, 40)] = txt(v, 4000); });
       const sig = v => (typeof v === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(v) && v.length <= 150000) ? v : null;
       const signatures = { collab: sig(b.signatures && b.signatures.collab), manager: sig(b.signatures && b.signatures.manager) };
-      const data = { montantManuel: num(b.montantManuel), absent: !!b.absent, objectif2027: num(b.objectif2027), champs, corrections: (b.corrections && typeof b.corrections === 'object') ? Object.fromEntries(Object.entries(b.corrections).slice(0, 20).map(([k, v]) => [txt(k, 40), num(v)])) : {}, motifs, signatures };
+      const data = { enveloppe: avant.enveloppe || null, montantManuel: num(b.montantManuel), absent: !!b.absent, objectif2027: num(b.objectif2027), champs, corrections: (b.corrections && typeof b.corrections === 'object') ? Object.fromEntries(Object.entries(b.corrections).slice(0, 20).map(([k, v]) => [txt(k, 40), num(v)])) : {}, motifs, signatures };
       if (valide && !parAr) { data.objectif2027 = avant.objectif2027 == null ? null : avant.objectif2027; data.corrections = avant.corrections || {}; data.motifs = avant.motifs || {}; }
       if (data.objectif2027 != null && (data.objectif2027 < 0 || data.objectif2027 > 5e6)) return rep({ ok: false, error: 'Objectif hors limites' }, 400);
       for (const k of Object.keys(data.corrections)) if (!data.motifs[k]) return rep({ ok: false, error: 'Explication obligatoire pour « ' + k + ' » modifié' }, 400);
