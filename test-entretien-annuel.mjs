@@ -102,12 +102,12 @@ if (i > 0) {
   console.log({ lignes: n, sansPlafond, auPlafondAvecPrimeExpert: auPlafond, avecExcedent: excedent, anomalies: anomalies.length });
 }
 
-// Prorata objectif individuel (seuil 1 100 000 €) + encaissé
+// Prorata (test d'atteinte seulement, objectif noté brut) : 2026 = seuil 1 000 000 ; 2027 = 1 100 000
 {
   const { resultatsPersonne, prorataObjectif } = await import('./entretien-annuel-criteres.js');
-  assert.equal(prorataObjectif(550000), 0.5);
-  assert.equal(prorataObjectif(1200000), 1);
-  const r = resultatsPersonne({ poste: 'Opticien vendeur', stats: { obj: 200000, ca: 105000 } }, { objectif: 550000, ca: 500000, encaisse: 480000 });
-  assert.equal(r.objectifPerso, 100000); assert.equal(r.caPersoAtteint, true); assert.equal(r.caEncaisseTTC, 480000);
+  assert.equal(prorataObjectif(500000), 0.5); assert.equal(prorataObjectif(1000000), 1);
+  assert.equal(prorataObjectif(550000, 1100000), 0.5);
+  const r = resultatsPersonne({ poste: 'Opticien vendeur', stats: { obj: 200000, ca: 105000 } }, { objectif: 500000, ca: 500000, encaisse: 480000 });
+  assert.equal(r.objectifPerso, 200000); assert.equal(r.objectifProrata, 100000); assert.equal(r.caPersoAtteint, true); assert.equal(r.caEncaisseTTC, 480000);
   console.log('Prorata OK');
 }
