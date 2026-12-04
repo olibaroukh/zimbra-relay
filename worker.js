@@ -5444,7 +5444,9 @@ return await traiterObjectifs2027({ request, env, url, corsHeaders, magasins: ge
 // 04/12/2026 : Entretien annuel (augmentations de janvier) — module entretien-annuel.js, réservé à la session AR « ALL » (Olivier).
 // Chemins /entretien-annuel/* : salaires-import (POST), etat, calcul (GET). Aucun salaire n'est jamais servi à un autre compte.
 if (url.pathname.startsWith('/entretien-annuel/')) {
-return await traiterEntretienAnnuel({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession, storeSecret: STORE_SECRET });
+return await traiterEntretienAnnuel({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession, storeSecret: STORE_SECRET,
+  autoriseMagasin: async (ar, code) => { if (ar === 'ALL') return true; if (emailIdent(ar)) await chargerPerimetreIdent(ar); const c = String(code).replace(/^0+(?=\d)/, ''); return voitMagasin((await getMagasinsServerSide()).find(x => x.code === c), ar); },
+  envoyerMail: o => zimbraSendMailWithAttachment(env, o) });
 }
 
 // Connexion d'un poste magasin : code magasin + code PIN → session magasin (≈ 13 mois). 5 essais ratés → 15 min de blocage.
