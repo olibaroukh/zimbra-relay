@@ -5441,6 +5441,33 @@ if (url.pathname.startsWith('/objectifs-2027/')) {
 return await traiterObjectifs2027({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession });
 }
 
+// 04/12/2026 : détail de l'ETP par magasin (qui est pris en compte, avec quel ETP) pour les fenêtres des présentations de réunion managers.
+// GET /rh/equipe-etp?mois=AAAA-MM (défaut : dernier mois importé). Réservé à la session AR « ALL » (Olivier) : contient des noms de salariés.
+// Même règle que le score santé : ETP d'une personne sur un magasin = poids (1/nombre de sites) × moyenne de ses coefficients de temps de travail depuis janvier.
+if (url.pathname === '/rh/equipe-etp' && request.method === 'GET') {
+  const j = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...corsHeaders } });
+  try {
+    let ar = null; try { ar = await verifyArSession(request.headers.get('X-AR-Session')); } catch (e) { }
+    if (ar !== 'ALL') return j({ ok: false, error: 'Réservé à Olivier : connecte-toi.' }, 401);
+    await ensureRhEtp(env);
+    let mois = String(url.searchParams.get('mois') || '').trim();
+    if (!/^\d{4}-\d{2}$/.test(mois)) { const mo = await env.DB.prepare('SELECT MAX(mois) AS mois FROM rh_effectif_site_mensuel WHERE site_reconnu = 1').first(); mois = mo && mo.mois; }
+    if (!mois) return j({ ok: false, error: 'Aucun effectif RH importé' }, 404);
+    const { results } = await env.DB.prepare(
+      `SELECT es.code_site AS code, (COALESCE(em.prenom, '') || ' ' || COALESCE(em.nom, '')) AS nom, em.poste AS poste, es.poids AS poids, ${RH_COEF_ETP_SQL} AS coef
+       FROM rh_effectif_site_mensuel es JOIN rh_effectif_mensuel em ON em.mois = es.mois AND em.matricule = es.matricule
+       WHERE es.mois = ? AND es.site_reconnu = 1 ORDER BY es.code_site, em.nom, em.prenom`
+    ).bind(mois).all();
+    const r2 = x => Math.round(Number(x) * 100) / 100;
+    const magasins = {};
+    for (const r of (results || [])) {
+      const poids = Number(r.poids) || 0, coef = Number(r.coef);
+      (magasins[r.code] = magasins[r.code] || []).push({ nom: String(r.nom || '').trim(), poste: r.poste || '', poids: r2(poids), coef: r2(coef), etp: r2(poids * coef) });
+    }
+    return j({ ok: true, mois, magasins });
+  } catch (e) { return j({ ok: false, error: 'Lecture impossible : ' + String(e && e.message || e) }, 500); }
+}
+
 // 04/12/2026 : Entretien annuel (augmentations de janvier) — module entretien-annuel.js, réservé à la session AR « ALL » (Olivier).
 // Chemins /entretien-annuel/* : salaires-import (POST), etat, calcul (GET). Aucun salaire n'est jamais servi à un autre compte.
 if (url.pathname.startsWith('/entretien-annuel/')) {
