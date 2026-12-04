@@ -17,14 +17,19 @@ const man = { poste: 'Manager', entree: '2015-01-01', heures: 39, salaire39: 300
 r = calculer(man, { caMagasinAtteint: true, caEncaisseTTC: 1200000 }); ok(r.montant, 220); ok(r.primeManagerCA, 1200);
 r = calculer(man, { caMagasinAtteint: false, caPersoAtteint: true, statsOk: 6, mystere: 70 }); ok(r.montant, 100);
 r = calculer(man, { caMagasinAtteint: false, caPersoAtteint: true, statsOk: 5, mystere: 69.9 }); ok(r.montant, 40);
-// Plafond de salaire : 3190 + 105 > 3200 → reste 3200, excédent 95 ; prime expert si CA perso atteint
+// Plafond de salaire : 3190 + 105 > 3200 → reste 3200 ; les 95 € de fixe non versés complètent la prime d'objectif (100 + 45 + 95 = 240) ; prime expert 500 €
 r = calculer({ ...opt, salaire39: 3190 }, { caPersoAtteint: true });
-ok(r.nouveauSalaire39, 3200); ok(r.excedentFixe, 95); ok(r.primeExpert, 500);
+ok(r.nouveauSalaire39, 3200); ok(r.excedentFixe, 95); ok(r.fixeVerseEnPrime, 95); ok(r.fixeNonVerse, 0); ok(r.nouvellePrimeObj, 240); ok(r.primeSupplementaire, 0); ok(r.primeExpert, 500);
 r = calculer({ ...opt, salaire39: 3190 }, { caPersoAtteint: false, caMagasinAtteint: true, statsOk: 3 }); ok(r.primeExpert, 0); // CA perso non atteint
-// Salaire déjà au-dessus du plafond : jamais baissé, tout l'augmentation fixe part en excédent
-r = calculer({ ...opt, poste: 'Audioprothésiste', salaire39: 5500.22 }, { caPersoAtteint: true });
-ok(r.nouveauSalaire39, 5500.22); ok(r.augFixe39, 0); ok(r.excedentFixe, 105);
-// Prime d'objectif plafonnée à 300
+// Salaire au plafond ET prime d'objectif au maximum : seule la prime expert (500 €) est versée, aucune prime supplémentaire
+r = calculer({ ...opt, salaire39: 3200, primeObj: 300 }, { caPersoAtteint: true });
+ok(r.nouveauSalaire39, 3200); ok(r.nouvellePrimeObj, 300); ok(r.primeSupplementaire, 0); ok(r.fixeNonVerse, 105); ok(r.primeNonVersee, 45); ok(r.primeExpert, 500);
+// Salaire déjà au-dessus du plafond (jamais baissé) avec prime non maximale : le fixe non versé complète la prime jusqu'à 300 €
+r = calculer({ ...opt, poste: 'Audioprothésiste', salaire39: 5500.22, primeObj: 100 }, { caPersoAtteint: true });
+ok(r.nouveauSalaire39, 5500.22); ok(r.augFixe39, 0); ok(r.nouvellePrimeObj, 250); ok(r.fixeNonVerse, 0);
+r = calculer({ ...opt, poste: 'Audioprothésiste', salaire39: 5500.22, primeObj: 280 }, { caPersoAtteint: true });
+ok(r.nouvellePrimeObj, 300); ok(r.fixeNonVerse, 105); ok(r.primeNonVersee, 25);
+// Prime d'objectif plafonnée à 300 (salaire avec de la marge) : l'excédent de prime reste « à traiter »
 r = calculer({ ...opt, primeObj: 290 }, { caPersoAtteint: true }); ok(r.nouvellePrimeObj, 300); ok(r.excedentPrime, 35); ok(r.primeSupplementaire, 35);
 // Temps partiel 32 h : l'augmentation du fixe est proratisée
 r = calculer({ ...opt, heures: 32, salaireTpsTravail: 2051.28, salaire39: 2500 }, { caPersoAtteint: true });
