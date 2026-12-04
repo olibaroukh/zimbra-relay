@@ -78,14 +78,19 @@ export async function traiterEntretienAnnuel(ctx) {
       const sal = {};
       ((await env.DB.prepare('SELECT matricule, data_json FROM ea_salaires').all()).results || []).forEach(r => { try { sal[r.matricule] = JSON.parse(r.data_json); } catch (e) { } });
       const nbObj = {}; ((await env.DB.prepare('SELECT code, nb FROM ea_objectifs').all()).results || []).forEach(r => { nbObj[String(r.code)] = r.nb; });
-      const libelles = {}; try { (await ctx.magasins()).forEach(m => { libelles[String(m.code)] = m.libelle || ''; }); } catch (e) { }
+      // Seules les succursales sont concernées (franchises hors périmètre) : filtre sur le type du référentiel
+      const libelles = {}, succ = new Set(); let typesConnus = false;
+      try { (await ctx.magasins()).forEach(m => { libelles[String(m.code)] = m.libelle || ''; if (m.type) typesConnus = true; if (m.type === 'Succursale') succ.add(String(m.code)); }); } catch (e) { }
+      const filtrer = typesConnus && succ.size > 0;
       // Année incomplète : le CA cumulé est projeté à fin décembre (× 12 / mois écoulés) pour comparer à l'objectif annuel
       const nbMois = Math.min(12, Math.max(1, parseInt(String(res.mois).slice(5, 7), 10) || 12));
       const facteurCA = 12 / nbMois;
       const lignes = [], vus = new Set();
       for (const p of Object.values(res.personnes || {})) {
         const s = sal[p.matricule]; vus.add(p.matricule);
-        const codes = p.codes || [], code = codes[0] || null, mag = code ? (res.magasins || {})[code] : null;
+        const codes = filtrer ? (p.codes || []).filter(c => succ.has(String(c))) : (p.codes || []);
+        if (filtrer && !codes.length) continue; // personne rattachée uniquement à des franchises ou à l'international
+        const code = codes[0] || null, mag = code ? (res.magasins || {})[code] : null;
         const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag, { facteurCA });
         if (code && nbObj[code] != null) r.nbObjectifs = nbObj[code]; // tableau d'Olivier : prioritaire sur le décompte automatique
         const c = calculer({ poste: p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
@@ -94,7 +99,7 @@ export async function traiterEntretienAnnuel(ctx) {
         lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj } : null });
       }
       const sansRh = Object.values(sal).filter(s => !vus.has(s.matricule)).map(s => ({ matricule: s.matricule, nom: s.nom, prenom: s.prenom, magasin: s.magasin }));
-      return rep({ ok: true, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh });
+      return rep({ ok: true, succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh });
     }
 
     return rep({ ok: false, error: 'Route inconnue' }, 404);
