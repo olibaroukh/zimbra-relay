@@ -46,7 +46,7 @@ export function calculer(personne, res, params = PARAMS) {
     nouveauSalaireTpsTravail: personne.salaireTpsTravail == null ? null : personne.salaireTpsTravail,
     nouvellePrimeObj: personne.primeObj == null ? null : personne.primeObj,
     plafond: plafondDe(personne.poste, params), excedentFixe: 0, excedentPrime: 0, primeSupplementaire: 0,
-    primeExpert: 0, primeManagerCA: 0, alertes,
+    primeExpert: 0, primeManagerCA: 0, fixeVerseEnPrime: 0, fixeNonVerse: 0, primeNonVersee: 0, alertes,
   };
 
   if (personne.entree && personne.entree > params.entreeMax) {
@@ -102,11 +102,24 @@ export function calculer(personne, res, params = PARAMS) {
     sortie.excedentPrime = r2(nouvellePrime - Math.max(prime0, params.primeObjMax));
     nouvellePrime = Math.max(prime0, params.primeObjMax);
   }
+  // Règle d'Olivier (4/12) : la part de fixe qui dépasse le plafond de salaire n'est PAS versée en prime supplémentaire ;
+  // elle ne peut compléter que la prime d'objectif, tant qu'elle n'est pas au maximum (300 €). Le reste n'est pas versé.
+  if (sortie.excedentFixe > 0) {
+    const place = Math.max(0, params.primeObjMax - nouvellePrime);
+    const absorbe = r2(Math.min(sortie.excedentFixe, place));
+    nouvellePrime += absorbe;
+    sortie.fixeVerseEnPrime = absorbe;
+    sortie.fixeNonVerse = r2(sortie.excedentFixe - absorbe);
+  }
   sortie.augPrime = r2(nouvellePrime - prime0);
   sortie.nouvellePrimeObj = r2(nouvellePrime);
-  // Les excédents sont à reverser en prime supplémentaire (règle précisée plus tard) : on les isole sans les décider
-  sortie.primeSupplementaire = r2(sortie.excedentFixe + sortie.excedentPrime);
-  if (sortie.primeSupplementaire > 0) alertes.push('Plafond atteint : ' + sortie.primeSupplementaire + ' € à traiter en prime supplémentaire (règle à définir)');
+  // Salaire au plafond : aucune prime supplémentaire (seule la prime expert est possible, plus bas).
+  // Excédent de la prime d'objectif (prime déjà au maximum) avec un salaire qui a encore de la marge : règle à définir.
+  const salaireAuPlafond = sortie.plafond != null && nouveau39 != null && nouveau39 >= sortie.plafond - 0.005;
+  if (salaireAuPlafond) { sortie.primeSupplementaire = 0; sortie.primeNonVersee = sortie.excedentPrime; }
+  else sortie.primeSupplementaire = r2(sortie.excedentPrime);
+  if (sortie.primeSupplementaire > 0) alertes.push('Prime d\'objectif au maximum : ' + sortie.primeSupplementaire + ' € à traiter (règle à définir)');
+  if (sortie.fixeNonVerse > 0 || sortie.primeNonVersee > 0) alertes.push('Salaire au plafond : ' + r2(sortie.fixeNonVerse + sortie.primeNonVersee) + ' € non versés');
 
   // --- Prime de salaire expert : salaire plafond atteint + CA (personnel ; magasin pour un manager) atteint ---
   const caCle = famille === 'manager' ? res.caMagasinAtteint : res.caPersoAtteint;
