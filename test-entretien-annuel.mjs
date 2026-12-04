@@ -42,6 +42,13 @@ ok(r.excedentPrime, 30); ok(r.primeExcPrime, 90);
 // Règle 4 : salaire déjà au plafond mais prime qui franchit 300 : prime exceptionnelle sur le dépassement
 r = calculer({ ...opt, salaire39: 3200, primeObj: 290 }, { caPersoAtteint: true }); // 45 → 335 : dépassement 35 × 1
 ok(r.nouvellePrimeObj, 300); ok(r.primeExcPrime, 35); ok(r.primeExpert, 500);
+// Salaire expert avant l'augmentation : seul le cas 1 s'applique
+r = calculer({ ...opt, salaire39: 3200, primeObj: 100 }, { caPersoAtteint: false, caMagasinAtteint: true, statsOk: 5 });
+ok(r.montant, 0); ok(r.augPrime, 0); ok(r.primeExpert, 0); assert.ok(r.alertes.some(a => /seul le cas 1/.test(a)));
+r = calculer({ ...opt, salaire39: 3200, primeObj: 100 }, { caPersoAtteint: true }); ok(r.montant, 150); ok(r.nouvellePrimeObj, 145); ok(r.primeExpert, 500);
+// Les deux primes exceptionnelles réunies : 500 € maximum (dépassement salaire 95 × 12 → 500 ; dépassement prime 45 ; total 545 → 500)
+r = calculer({ ...opt, salaire39: 3190, primeObj: 300 }, { caPersoAtteint: true });
+ok(r.primeExcFixe, 500); ok(r.primeExcPrime, 45); ok(r.primeSupplementaire, 500);
 // Temps partiel 32 h : l'augmentation du fixe est proratisée
 r = calculer({ ...opt, heures: 32, salaireTpsTravail: 2051.28, salaire39: 2500 }, { caPersoAtteint: true });
 ok(r.augFixe39, 105); ok(r.augFixeTpsTravail, 86.15);

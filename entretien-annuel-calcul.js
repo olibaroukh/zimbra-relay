@@ -10,7 +10,7 @@ export const PARAMS = {
   primeObjMax: 300,          // plafond de la prime d'objectif (€ brut / mois)
   primeExpert: 500,          // prime versée fin janvier quand le salaire expert est atteint et le CA atteint (évolue, max 1000)
   primeExpertMax: 1000,
-  primeExceptionnelleMax: 500, // plafond de chaque prime exceptionnelle (dépassement du salaire ; dépassement de la prime d'objectif)
+  primeExceptionnelleMax: 500, // plafond de chaque prime exceptionnelle, et du total des deux réunies
   heuresPleinTemps: 39,
   // Plafond de salaire (« salaire expert ») pour un temps plein de 39 h, par poste (libellé RH normalisé)
   plafonds: {
@@ -75,6 +75,12 @@ export function calculer(personne, res, params = PARAMS) {
     }
   }
 
+  // Salaire expert (déjà au plafond avant l'augmentation) : seul le cas 1 est en vigueur (règle d'Olivier, 4/12)
+  if (personne.salaire39 != null && sortie.plafond != null && personne.salaire39 >= sortie.plafond - 0.005 && sortie.cas === 2) {
+    if (sortie.montant > 0) alertes.push('Salaire expert : seul le cas 1 s\'applique (objectif de CA non atteint : pas d\'augmentation)');
+    sortie.montant = 0; sortie.detail = [];
+  }
+
   // --- Répartition 70 % fixe / 30 % prime d'objectif, plafonds (règles d'Olivier, 4/12) ---
   //  1. salaire ET prime d'objectif déjà au plafond : seule la prime de 500 € (salaire expert) ;
   //  2. seul le salaire est déjà au plafond : prime de 500 € + prime d'objectif augmentée selon le calcul (la part de fixe n'est pas versée) ;
@@ -121,7 +127,8 @@ export function calculer(personne, res, params = PARAMS) {
   const plafPrimeExc = params.primeExceptionnelleMax;
   if (!salaireDejaPlafond && sortie.excedentFixe > 0) sortie.primeExcFixe = r2(Math.min(plafPrimeExc, sortie.excedentFixe * 12));
   if (sortie.excedentPrime > 0 && !(salaireDejaPlafond && primeDejaPlafond)) sortie.primeExcPrime = r2(Math.min(plafPrimeExc, sortie.excedentPrime * nbObjectifs));
-  sortie.primeSupplementaire = r2(sortie.primeExcFixe + sortie.primeExcPrime);
+  // Les deux primes exceptionnelles réunies sont plafonnées à 500 € (règle d'Olivier, 4/12)
+  sortie.primeSupplementaire = r2(Math.min(plafPrimeExc, sortie.primeExcFixe + sortie.primeExcPrime));
   if (sortie.primeExcFixe > 0) alertes.push('Plafond de salaire dépassé de ' + sortie.excedentFixe + ' €/mois : prime exceptionnelle ' + sortie.primeExcFixe + ' € (× 12, max ' + plafPrimeExc + ' €)');
   if (sortie.primeExcPrime > 0) alertes.push('Prime d\'objectif au plafond (dépassement ' + sortie.excedentPrime + ' € × ' + nbObjectifs + ' objectif(s)) : prime exceptionnelle ' + sortie.primeExcPrime + ' € (max ' + plafPrimeExc + ' €)');
 
