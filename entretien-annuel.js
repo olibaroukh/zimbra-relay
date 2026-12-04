@@ -3,16 +3,49 @@
 // Étape 1 (4 décembre 2026) : tout est réservé à la session AR « ALL » (Olivier). Le manager ne voit jamais un salaire.
 // Données : table D1 ea_salaires (une ligne par matricule, remplacée à chaque import).
 
-import { calculer, POSTE_EXCEL } from './entretien-annuel-calcul.js';
+import { calculer, POSTE_EXCEL, PARAMS } from './entretien-annuel-calcul.js';
 import { resultatsPersonne, CIBLES } from './entretien-annuel-criteres.js';
 
+const PARAMS_ENTREE_MAX = PARAMS.entreeMax;
 const mat = v => { const s = String(v == null ? '' : v).trim().replace(/\.0+$/, '').replace(/^0+(?=\d)/, ''); return /^\d+$/.test(s) ? s : null; };
 const num = v => { if (v === '' || v == null) return null; const n = Number(String(v).replace(/[\s  ]/g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
 const txt = (v, max = 80) => String(v == null ? '' : v).trim().slice(0, max);
 
 async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_salaires (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_saisies (code TEXT NOT NULL, matricule TEXT NOT NULL, data_json TEXT NOT NULL, statut TEXT NOT NULL DEFAULT \'brouillon\', maj_le TEXT, PRIMARY KEY (code, matricule))').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_objectifs (code TEXT PRIMARY KEY, nb INTEGER NOT NULL, maj_le TEXT)').run();
+}
+
+async function calculReseau(ctx, env) {
+  if (!ctx.suivi || typeof ctx.suivi.resultatsAnnuels !== 'function') return { erreur: 'Suivi Stats ne fournit pas encore les résultats annuels', statut: 503 };
+  const res = await ctx.suivi.resultatsAnnuels();
+  if (!res || !res.mois) return { erreur: 'Aucun mois enregistré dans Suivi Stats', statut: 404 };
+  const sal = {};
+  ((await env.DB.prepare('SELECT matricule, data_json FROM ea_salaires').all()).results || []).forEach(r => { try { sal[r.matricule] = JSON.parse(r.data_json); } catch (e) { } });
+  const nbObj = {}; ((await env.DB.prepare('SELECT code, nb FROM ea_objectifs').all()).results || []).forEach(r => { nbObj[String(r.code)] = r.nb; });
+  // Seules les succursales sont concernées (franchises hors périmètre) : filtre sur le type du référentiel
+  const libelles = {}, succ = new Set(); let typesConnus = false;
+  try { (await ctx.magasins()).forEach(m => { libelles[String(m.code)] = m.libelle || ''; if (m.type) typesConnus = true; if (m.type === 'Succursale') succ.add(String(m.code)); }); } catch (e) { }
+  const filtrer = typesConnus && succ.size > 0;
+  // Année incomplète : le CA cumulé est projeté à fin décembre (× 12 / mois écoulés) pour comparer à l'objectif annuel
+  const nbMois = Math.min(12, Math.max(1, parseInt(String(res.mois).slice(5, 7), 10) || 12));
+  const facteurCA = 12 / nbMois;
+  const lignes = [], vus = new Set();
+  for (const p of Object.values(res.personnes || {})) {
+    const s = sal[p.matricule]; vus.add(p.matricule);
+    const codes = filtrer ? (p.codes || []).filter(c => succ.has(String(c))) : (p.codes || []);
+    if (filtrer && !codes.length) continue; // personne rattachée uniquement à des franchises ou à l'international
+    const code = codes[0] || null, mag = code ? (res.magasins || {})[code] : null;
+    const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag, { facteurCA });
+    if (code && nbObj[code] != null) r.nbObjectifs = nbObj[code]; // tableau d'Olivier : prioritaire sur le décompte automatique
+    const c = calculer({ poste: p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
+    if (!s) c.alertes.push('Absent(e) du tableau de salaires');
+    if (codes.length > 1) c.alertes.push('Plusieurs magasins (' + codes.join(', ') + ') : résultats du magasin ' + code);
+    lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj } : null });
+  }
+  const sansRh = Object.values(sal).filter(s => !vus.has(s.matricule)).map(s => ({ matricule: s.matricule, nom: s.nom, prenom: s.prenom, magasin: s.magasin }));
+  return { ok: true, succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh };
 }
 
 // ctx : { request, env, url, corsHeaders, suivi, verifierAr, storeSecret }
@@ -72,34 +105,46 @@ export async function traiterEntretienAnnuel(ctx) {
 
     // Calcul pour tout le réseau : résultats de l'année (Suivi Stats) + salaires importés
     if (chemin === 'calcul' && request.method === 'GET') {
-      if (!ctx.suivi || typeof ctx.suivi.resultatsAnnuels !== 'function') return rep({ ok: false, error: 'Suivi Stats ne fournit pas encore les résultats annuels (fusionner suivi-stats PR n° 153)' }, 503);
-      const res = await ctx.suivi.resultatsAnnuels();
-      if (!res || !res.mois) return rep({ ok: false, error: 'Aucun mois enregistré dans Suivi Stats' }, 404);
-      const sal = {};
-      ((await env.DB.prepare('SELECT matricule, data_json FROM ea_salaires').all()).results || []).forEach(r => { try { sal[r.matricule] = JSON.parse(r.data_json); } catch (e) { } });
-      const nbObj = {}; ((await env.DB.prepare('SELECT code, nb FROM ea_objectifs').all()).results || []).forEach(r => { nbObj[String(r.code)] = r.nb; });
-      // Seules les succursales sont concernées (franchises hors périmètre) : filtre sur le type du référentiel
-      const libelles = {}, succ = new Set(); let typesConnus = false;
-      try { (await ctx.magasins()).forEach(m => { libelles[String(m.code)] = m.libelle || ''; if (m.type) typesConnus = true; if (m.type === 'Succursale') succ.add(String(m.code)); }); } catch (e) { }
-      const filtrer = typesConnus && succ.size > 0;
-      // Année incomplète : le CA cumulé est projeté à fin décembre (× 12 / mois écoulés) pour comparer à l'objectif annuel
-      const nbMois = Math.min(12, Math.max(1, parseInt(String(res.mois).slice(5, 7), 10) || 12));
-      const facteurCA = 12 / nbMois;
-      const lignes = [], vus = new Set();
-      for (const p of Object.values(res.personnes || {})) {
-        const s = sal[p.matricule]; vus.add(p.matricule);
-        const codes = filtrer ? (p.codes || []).filter(c => succ.has(String(c))) : (p.codes || []);
-        if (filtrer && !codes.length) continue; // personne rattachée uniquement à des franchises ou à l'international
-        const code = codes[0] || null, mag = code ? (res.magasins || {})[code] : null;
-        const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag, { facteurCA });
-        if (code && nbObj[code] != null) r.nbObjectifs = nbObj[code]; // tableau d'Olivier : prioritaire sur le décompte automatique
-        const c = calculer({ poste: p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
-        if (!s) c.alertes.push('Absent(e) du tableau de salaires');
-        if (codes.length > 1) c.alertes.push('Plusieurs magasins (' + codes.join(', ') + ') : résultats du magasin ' + code);
-        lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj } : null });
-      }
-      const sansRh = Object.values(sal).filter(s => !vus.has(s.matricule)).map(s => ({ matricule: s.matricule, nom: s.nom, prenom: s.prenom, magasin: s.magasin }));
-      return rep({ ok: true, succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh });
+      const r = await calculReseau(ctx, env);
+      return r.erreur ? rep({ ok: false, error: r.erreur }, r.statut) : rep(r);
+    }
+
+    // Écran manager : équipe d'un magasin, SANS salaire (uniquement augmentation / primes calculées) + saisies déjà enregistrées
+    if (chemin === 'equipe' && request.method === 'GET') {
+      const code = String(url.searchParams.get('code') || '').trim();
+      if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
+      const r = await calculReseau(ctx, env);
+      if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
+      const saisies = {};
+      ((await env.DB.prepare('SELECT matricule, data_json, statut, maj_le FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = { ...JSON.parse(x.data_json), statut: x.statut, maj: x.maj_le }; } catch (e) { } });
+      const equipe = r.lignes.filter(l => (l.codes || []).map(String).includes(code)).map(l => {
+        const c = l.calcul || {}, ap = l.resultats || {};
+        const nouveau = !l.entree || String(l.entree).slice(0, 10) > PARAMS_ENTREE_MAX;
+        return {
+          matricule: l.matricule, nom: l.nom, prenom: l.prenom, poste: l.poste, entree: l.entree, nouveau,
+          manager: String(l.poste || '').toLowerCase().includes('manager'),
+          resultats: { caPersoAtteint: ap.caPersoAtteint, caMagasinAtteint: ap.caMagasinAtteint, statsOk: ap.statsOk, statsTotal: ap.statsTotal, criteres: ap.criteres, objectifPerso: ap.objectifPerso, objectifProrata: ap.objectifProrata, caPerso: ap.caPerso, caMagasin: ap.caMagasin, objectifMagasin: ap.objectifMagasin, mystere: ap.mystere, projete: ap.projete },
+          augmentation: nouveau ? null : { montant: c.montant || 0, primeExpert: c.primeExpert || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
+          saisie: saisies[l.matricule] || null,
+        };
+      });
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles });
+    }
+
+    // Enregistrement de la saisie d'une personne (objectif CA individuel 2027, bilan, Réussir 2027, motifs de modification)
+    if (chemin === 'saisie' && request.method === 'POST') {
+      const b = await request.json();
+      const code = txt(b.code, 20), m = mat(b.matricule);
+      if (!code || !m) return rep({ ok: false, error: 'Code magasin ou matricule manquant' }, 400);
+      const ancienne = await env.DB.prepare('SELECT statut FROM ea_saisies WHERE code = ? AND matricule = ?').bind(code, m).first();
+      if (ancienne && ancienne.statut === 'valide' && !b.parAr) return rep({ ok: false, error: 'Saisie déjà validée par l\'animateur réseau : le manager ne peut plus la modifier' }, 409);
+      const motifs = {}; Object.entries(b.motifs || {}).slice(0, 20).forEach(([k, v]) => { motifs[txt(k, 40)] = txt(v, 500); });
+      const data = { objectif2027: num(b.objectif2027), bilan: txt(b.bilan, 4000), reussir: txt(b.reussir, 4000), corrections: (b.corrections && typeof b.corrections === 'object') ? Object.fromEntries(Object.entries(b.corrections).slice(0, 20).map(([k, v]) => [txt(k, 40), num(v)])) : {}, motifs };
+      if (data.objectif2027 != null && (data.objectif2027 < 0 || data.objectif2027 > 5e6)) return rep({ ok: false, error: 'Objectif hors limites' }, 400);
+      for (const k of Object.keys(data.corrections)) if (!data.motifs[k]) return rep({ ok: false, error: 'Explication obligatoire pour « ' + k + ' » modifié' }, 400);
+      const maj = new Date().toISOString();
+      await env.DB.prepare('INSERT INTO ea_saisies (code, matricule, data_json, statut, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code, matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le').bind(code, m, JSON.stringify(data), ancienne ? ancienne.statut : 'brouillon', maj).run();
+      return rep({ ok: true, maj });
     }
 
     return rep({ ok: false, error: 'Route inconnue' }, 404);
