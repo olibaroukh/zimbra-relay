@@ -49,6 +49,9 @@ r = calculer({ ...opt, salaire39: 3200, primeObj: 100 }, { caPersoAtteint: true 
 // Les deux primes exceptionnelles réunies : 500 € maximum (dépassement salaire 95 × 12 → 500 ; dépassement prime 45 ; total 545 → 500)
 r = calculer({ ...opt, salaire39: 3190, primeObj: 300 }, { caPersoAtteint: true });
 ok(r.primeExcFixe, 500); ok(r.primeExcPrime, 45); ok(r.primeSupplementaire, 500);
+// Nombre d'objectifs atteints fourni par magasin : multiplicateur de la règle 4
+r = calculer({ ...opt, primeObj: 300 }, { caPersoAtteint: true, nbObjectifs: 4 }); ok(r.excedentPrime, 45); ok(r.primeExcPrime, 180); assert.equal(r.nbObjectifs, 4);
+r = calculer({ ...opt, primeObj: 300 }, { caPersoAtteint: true, nbObjectifs: 20 }); ok(r.primeExcPrime, 500); // plafonné à 500 €
 // Temps partiel 32 h : l'augmentation du fixe est proratisée
 r = calculer({ ...opt, heures: 32, salaireTpsTravail: 2051.28, salaire39: 2500 }, { caPersoAtteint: true });
 ok(r.augFixe39, 105); ok(r.augFixeTpsTravail, 86.15);

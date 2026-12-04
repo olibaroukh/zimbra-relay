@@ -47,7 +47,7 @@ export function calculer(personne, res, params = PARAMS) {
     nouveauSalaireTpsTravail: personne.salaireTpsTravail == null ? null : personne.salaireTpsTravail,
     nouvellePrimeObj: personne.primeObj == null ? null : personne.primeObj,
     plafond: plafondDe(personne.poste, params), excedentFixe: 0, excedentPrime: 0, primeSupplementaire: 0,
-    primeExpert: 0, primeManagerCA: 0, primeExcFixe: 0, primeExcPrime: 0, salaireDejaPlafond: false, primeDejaPlafond: false, alertes,
+    primeExpert: 0, primeManagerCA: 0, primeExcFixe: 0, primeExcPrime: 0, nbObjectifs: null, salaireDejaPlafond: false, primeDejaPlafond: false, alertes,
   };
 
   if (personne.entree && personne.entree > params.entreeMax) {
@@ -93,11 +93,12 @@ export function calculer(personne, res, params = PARAMS) {
   const prime0 = personne.primeObj == null ? 0 : personne.primeObj;
   if (s39 == null) alertes.push('Salaire inconnu : montants de salaire non calculés');
   if (sortie.plafond == null) alertes.push('Poste « ' + (personne.poste || 'non renseigné') + ' » : aucun plafond de salaire défini');
-  const nbObjectifs = sortie.detail.length;
+  // Nombre d'objectifs atteints : tableau par magasin fourni par Olivier (res.nbObjectifs) sinon décompte des lignes de gratification atteintes
+  const nbObjectifs = res.nbObjectifs != null ? res.nbObjectifs : sortie.detail.length;
   const EPS = 0.005;
   const salaireDejaPlafond = sortie.plafond != null && s39 != null && s39 >= sortie.plafond - EPS;
   const primeDejaPlafond = prime0 >= params.primeObjMax - EPS;
-  sortie.salaireDejaPlafond = salaireDejaPlafond; sortie.primeDejaPlafond = primeDejaPlafond;
+  sortie.nbObjectifs = nbObjectifs; sortie.salaireDejaPlafond = salaireDejaPlafond; sortie.primeDejaPlafond = primeDejaPlafond;
 
   // Fixe (exprimé pour 39 h), puis ramené au temps de travail
   let nouveau39 = s39 == null ? null : s39 + augFixe;
