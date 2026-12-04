@@ -1,0 +1,60 @@
+// Entretien annuel : évaluation des critères d'objectifs (contrats annuels) à partir des résultats de l'année.
+// Module pur, testé par test-entretien-annuel.mjs. Les cibles sont celles du contrat 2026 (identiques pour tous).
+
+export const CIBLES = {
+  annee: 2026,
+  optique: { seuilPerf: 42000, sop: 40, mdc: 66, packConfort: 4000, pm1: 135 },
+  audio: { panier: 2300, garantie: 70, ventesAdd: 12, evolCaAudio: 10, depistage: 20 }, // dépistage : 30 % dans le contrat 2027
+};
+
+const nz = v => (v == null || v === '' || !isFinite(v)) ? null : +v;
+const critere = (id, libelle, objectif, reel, unite) => ({ id, libelle, objectif, reel: reel == null ? null : Math.round(reel * 10) / 10, unite, ok: reel != null && reel >= objectif - 1e-9 });
+
+// o = { tc (%), panier (€), sop (%), pcPct (%), pcEur (€), mdc (%), pm1 (€) }
+// Seuil de performance = taux de concrétisation (%) × panier moyen ; Pack Confort = % pack confort × panier moyen pack confort
+export function criteresOptique(o, cibles = CIBLES) {
+  o = o || {}; const c = cibles.optique;
+  const seuil = nz(o.tc) != null && nz(o.panier) != null ? o.tc * o.panier : null;
+  const pack = nz(o.pcPct) != null && nz(o.pcEur) != null ? o.pcPct * o.pcEur : null;
+  return [
+    critere('seuilPerf', 'Seuil de performance', c.seuilPerf, seuil, ''),
+    critere('sop', '% SOP', c.sop, nz(o.sop), '%'),
+    critere('mdc', '% MdC + Intemporelles', c.mdc, nz(o.mdc), '%'),
+    critere('packConfort', '% Pack Confort × panier Pack Confort', c.packConfort, pack, ''),
+    critere('pm1', 'Panier moyen 1ère paire', c.pm1, nz(o.pm1), '€'),
+  ];
+}
+
+// a = { panier, garantie, ventesAdd, depistage } ; evolCaAudio = évolution du CA audio du magasin en % (ex. 12.5)
+export function criteresAudio(a, evolCaAudio, cibles = CIBLES) {
+  a = a || {}; const c = cibles.audio;
+  return [
+    critere('panierAudio', 'Panier moyen vente audio', c.panier, nz(a.panier), '€'),
+    critere('sap', '% SAP (garantie)', c.garantie, nz(a.garantie), '%'),
+    critere('ventesAdd', '% ventes additionnelles', c.ventesAdd, nz(a.ventesAdd), '%'),
+    critere('evolCaAudio', 'Évolution du CA audio', c.evolCaAudio, nz(evolCaAudio), '%'),
+    critere('depistage', '% dépistage / ventes optique', c.depistage, nz(a.depistage), '%'),
+  ];
+}
+
+export const evolCaAudio = mag => (mag && nz(mag.audio && mag.audio.ca) != null && nz(mag.audio.caN1)) ? (mag.audio.ca / mag.audio.caN1 - 1) * 100 : null;
+const norm = s => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+export const estAudio = poste => ['audioprothesiste', 'technicien audio'].includes(norm(poste));
+
+// Résultats d'une personne pour calculer() : personne = { poste, stats }, mag = résultats du magasin (resultatsAnnuels().magasins[code])
+export function resultatsPersonne(personne, mag) {
+  const s = personne.stats || {}, a = s.audio || {};
+  const manager = norm(personne.poste) === 'manager';
+  const caMagasinAtteint = !!(mag && nz(mag.objectif) && nz(mag.ca) != null && mag.ca >= mag.objectif);
+  const caPersoAtteint = nz(s.obj) != null && nz(s.ca) != null && s.obj > 0 && s.ca >= s.obj;
+  const evol = evolCaAudio(mag);
+  let criteres;
+  if (manager) criteres = [...criteresOptique(mag && mag.optique), ...criteresAudio(mag && mag.audio, evol)];
+  else if (estAudio(personne.poste)) criteres = criteresAudio({ panier: a.panier, garantie: a.garantie, ventesAdd: a.ventesAdd, depistage: s.depistage }, evol);
+  else criteres = criteresOptique({ tc: s.tc, panier: s.panier, sop: s.sop, pcPct: s.pcPct, pcEur: s.pcEur, mdc: s.mdc, pm1: s.pm1 });
+  return {
+    caPersoAtteint, caMagasinAtteint, criteres, statsOk: criteres.filter(c => c.ok).length, statsTotal: criteres.length,
+    mystere: manager && mag ? nz(mag.mystere) : null, caEncaisseTTC: null,
+    objectifPerso: nz(s.obj), caPerso: nz(s.ca), objectifMagasin: mag ? nz(mag.objectif) : null, caMagasin: mag ? nz(mag.ca) : null,
+  };
+}

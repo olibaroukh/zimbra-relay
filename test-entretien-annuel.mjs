@@ -35,6 +35,20 @@ assert.equal(r.eligible, false); ok(r.montant, 0);
 // Poste sans plafond : alerte, aucun plafond appliqué
 r = calculer({ ...opt, poste: 'Monteur' }, { caPersoAtteint: true });
 assert.ok(r.alertes.some(a => /plafond/.test(a))); ok(r.nouveauSalaire39, 2605);
+
+// Critères : seuil de performance = TC (%) × panier ; pack confort = % × panier pack confort
+import { criteresOptique, criteresAudio, resultatsPersonne } from './entretien-annuel-criteres.js';
+let c = criteresOptique({ tc: 70, panier: 600, sop: 40, pcPct: 40, pcEur: 100, mdc: 66, pm1: 135 });
+assert.ok(c.every(x => x.ok), JSON.stringify(c));
+c = criteresOptique({ tc: 69, panier: 600, sop: 39.9, pcPct: 40, pcEur: 99, mdc: 66, pm1: 134 });
+assert.deepEqual(c.map(x => x.ok), [false, false, true, false, false]);
+c = criteresAudio({ panier: 2300, garantie: 70, ventesAdd: 12, depistage: 20 }, 10); assert.ok(c.every(x => x.ok));
+assert.equal(criteresAudio({}, null).filter(x => x.ok).length, 0); // données absentes = critère non atteint
+const mag = { objectif: 1000000, ca: 1000000, optique: { tc: 70, panier: 600, sop: 40, pcPct: 40, pcEur: 100, mdc: 66, pm1: 135 }, audio: { panier: 2300, garantie: 70, ventesAdd: 12, depistage: 20, ca: 110, caN1: 100 }, mystere: 80 };
+let rp = resultatsPersonne({ poste: 'Manager', stats: { obj: 500000, ca: 400000 } }, mag);
+assert.equal(rp.statsOk, 10); assert.equal(rp.caMagasinAtteint, true); assert.equal(rp.caPersoAtteint, false); assert.equal(rp.mystere, 80);
+rp = resultatsPersonne({ poste: 'Audioprothésiste', stats: { obj: 1, ca: 2, depistage: 20, audio: { panier: 2300, garantie: 70, ventesAdd: 11 } } }, mag);
+assert.equal(rp.statsTotal, 5); assert.equal(rp.statsOk, 4); assert.equal(rp.caPersoAtteint, true);
 console.log('Scénarios OK');
 
 const i = process.argv.indexOf('--excel');

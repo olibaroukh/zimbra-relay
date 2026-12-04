@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { traiterObjectifs2027 } from './objectifs-2027.js';
+import { traiterEntretienAnnuel } from './entretien-annuel.js';
 // Relais Zimbra pour bilan-passage + repartition_stocks.html — Olivier Baroukh / Optical Center
 // Ce Worker retransmet les appels SOAP et l'upload de pièce jointe vers Zimbra
 // à côté serveur, pour contourner le blocage CORS du navigateur.
@@ -5438,6 +5439,12 @@ return j(r, r.ok ? 200 : 502);
 // Chemins /objectifs-2027/* : init, magasin, reponse, compteur (clé de réunion) ; export, supprimer (session AR « ALL »).
 if (url.pathname.startsWith('/objectifs-2027/')) {
 return await traiterObjectifs2027({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession });
+}
+
+// 04/12/2026 : Entretien annuel (augmentations de janvier) — module entretien-annuel.js, réservé à la session AR « ALL » (Olivier).
+// Chemins /entretien-annuel/* : salaires-import (POST), etat, calcul (GET). Aucun salaire n'est jamais servi à un autre compte.
+if (url.pathname.startsWith('/entretien-annuel/')) {
+return await traiterEntretienAnnuel({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession, storeSecret: STORE_SECRET });
 }
 
 // Connexion d'un poste magasin : code magasin + code PIN → session magasin (≈ 13 mois). 5 essais ratés → 15 min de blocage.
