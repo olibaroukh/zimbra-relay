@@ -1,0 +1,58 @@
+// Tests du calcul d'augmentation : node test-entretien-annuel.mjs  (ajoute --excel chemin.xlsx pour balayer le tableau réel)
+import assert from 'node:assert/strict';
+import { calculer, PARAMS, POSTE_EXCEL } from './entretien-annuel-calcul.js';
+
+const opt = { poste: 'Opticien/Vendeur', entree: '2020-01-01', heures: 39, salaire39: 2500, salaireTpsTravail: 2500, primeObj: 100 };
+const ok = (a, b) => assert.ok(Math.abs(a - b) < 0.011, a + ' ≠ ' + b);
+
+// Collaborateur cas 1 : 150 € → 105 fixe + 45 prime
+let r = calculer(opt, { caPersoAtteint: true });
+assert.equal(r.cas, 1); ok(r.montant, 150); ok(r.augFixe39, 105); ok(r.augPrime, 45); ok(r.nouveauSalaire39, 2605); ok(r.nouvellePrimeObj, 145);
+// Collaborateur cas 2 : magasin (40) + stats 3/5 (30) = 70
+r = calculer(opt, { caPersoAtteint: false, caMagasinAtteint: true, statsOk: 3 }); ok(r.montant, 70);
+r = calculer(opt, { caPersoAtteint: false, caMagasinAtteint: true, statsOk: 2 }); ok(r.montant, 40);
+r = calculer(opt, { caPersoAtteint: false, caMagasinAtteint: false, statsOk: 5 }); ok(r.montant, 30);
+// Manager cas 1 : 220 ; cas 2 : 40 + 40 + 20 = 100
+const man = { poste: 'Manager', entree: '2015-01-01', heures: 39, salaire39: 3000, salaireTpsTravail: 3000, primeObj: 200 };
+r = calculer(man, { caMagasinAtteint: true, caEncaisseTTC: 1200000 }); ok(r.montant, 220); ok(r.primeManagerCA, 1200);
+r = calculer(man, { caMagasinAtteint: false, caPersoAtteint: true, statsOk: 6, mystere: 70 }); ok(r.montant, 100);
+r = calculer(man, { caMagasinAtteint: false, caPersoAtteint: true, statsOk: 5, mystere: 69.9 }); ok(r.montant, 40);
+// Plafond de salaire : 3190 + 105 > 3200 → reste 3200, excédent 95 ; prime expert si CA perso atteint
+r = calculer({ ...opt, salaire39: 3190 }, { caPersoAtteint: true });
+ok(r.nouveauSalaire39, 3200); ok(r.excedentFixe, 95); ok(r.primeExpert, 500);
+r = calculer({ ...opt, salaire39: 3190 }, { caPersoAtteint: false, caMagasinAtteint: true, statsOk: 3 }); ok(r.primeExpert, 0); // CA perso non atteint
+// Salaire déjà au-dessus du plafond : jamais baissé, tout l'augmentation fixe part en excédent
+r = calculer({ ...opt, poste: 'Audioprothésiste', salaire39: 5500.22 }, { caPersoAtteint: true });
+ok(r.nouveauSalaire39, 5500.22); ok(r.augFixe39, 0); ok(r.excedentFixe, 105);
+// Prime d'objectif plafonnée à 300
+r = calculer({ ...opt, primeObj: 290 }, { caPersoAtteint: true }); ok(r.nouvellePrimeObj, 300); ok(r.excedentPrime, 35); ok(r.primeSupplementaire, 35);
+// Temps partiel 32 h : l'augmentation du fixe est proratisée
+r = calculer({ ...opt, heures: 32, salaireTpsTravail: 2051.28, salaire39: 2500 }, { caPersoAtteint: true });
+ok(r.augFixe39, 105); ok(r.augFixeTpsTravail, 86.15);
+// Entré après janvier 2026 : pas d'augmentation
+r = calculer({ ...opt, entree: '2026-03-02' }, { caPersoAtteint: true });
+assert.equal(r.eligible, false); ok(r.montant, 0);
+// Poste sans plafond : alerte, aucun plafond appliqué
+r = calculer({ ...opt, poste: 'Monteur' }, { caPersoAtteint: true });
+assert.ok(r.alertes.some(a => /plafond/.test(a))); ok(r.nouveauSalaire39, 2605);
+console.log('Scénarios OK');
+
+const i = process.argv.indexOf('--excel');
+if (i > 0) {
+  const { createRequire } = await import('node:module'); const require = createRequire(import.meta.url);
+  const XLSX = require('xlsx');
+  const ws = XLSX.readFile(process.argv[i + 1]).Sheets['2025'];
+  const rows = XLSX.utils.sheet_to_json(ws, { raw: true, defval: null });
+  let n = 0, tot = 0, sansPlafond = 0, auPlafond = 0, excedent = 0, anomalies = [];
+  for (const x of rows) {
+    if (!x.NOM) continue; n++;
+    const poste = POSTE_EXCEL[x['OPTICIEN /AUDIO']] || null;
+    const d = x['DATE ENTREE']; const entree = d instanceof Date ? d.toISOString().slice(0, 10) : null;
+    const p = { poste, entree, heures: x['DUREE TRAVAIL'], salaire39: x['SALAIRE A 39H'], salaireTpsTravail: x['SALAIRE ACTUEL AU TEMPS DE TRAVAIL'], primeObj: x['PRIME OBJ'] };
+    const c = calculer(p, { caPersoAtteint: true, caMagasinAtteint: true, statsOk: 10, mystere: 100, caEncaisseTTC: 1e6 });
+    tot += c.montant; if (c.plafond == null) sansPlafond++; if (c.primeExpert) auPlafond++; if (c.primeSupplementaire > 0) excedent++;
+    if (c.nouveauSalaire39 != null && c.plafond != null && c.nouveauSalaire39 > c.plafond + 0.011 && c.nouveauSalaire39 > p.salaire39 + 0.011) anomalies.push(x.NOM);
+    if (c.nouvellePrimeObj > 300.011 && c.nouvellePrimeObj > p.primeObj + 0.011) anomalies.push('prime ' + x.NOM);
+  }
+  console.log({ lignes: n, sansPlafond, auPlafondAvecPrimeExpert: auPlafond, avecExcedent: excedent, anomalies: anomalies.length });
+}
