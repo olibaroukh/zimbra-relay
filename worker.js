@@ -7657,6 +7657,16 @@ if (url.pathname === '/rh-import/agenda') {
       `SELECT DISTINCT matricule FROM rh_effectif_site_mensuel WHERE mois = ? AND site_reconnu = 1`
     ).bind(mois).all();
     const matriculesReseau = new Set(reseauRows.map(r => matKey(r.matricule)));
+    // 05/12/2026 : agenda d'un mois passé dont l'effectif n'a pas (ou plus) été importé : on se base sur le
+    // dernier effectif connu (le mois le plus proche avant, sinon le plus récent) pour ne garder que le réseau.
+    if (!matriculesReseau.size) {
+      const { results: repli } = await env.DB.prepare(
+        `SELECT DISTINCT matricule FROM rh_effectif_site_mensuel WHERE site_reconnu = 1 AND mois = COALESCE(
+           (SELECT MAX(mois) FROM rh_effectif_site_mensuel WHERE site_reconnu = 1 AND mois <= ?),
+           (SELECT MAX(mois) FROM rh_effectif_site_mensuel WHERE site_reconnu = 1))`
+      ).bind(mois).all();
+      for (const r of repli) matriculesReseau.add(matKey(r.matricule));
+    }
     if (!matriculesReseau.size) {
       return jsonError(`Aucun salarié du réseau pour ${mois} : importer l'effectif avant l'agenda`, 400, corsHeaders);
     }
