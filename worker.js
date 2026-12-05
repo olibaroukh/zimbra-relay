@@ -5454,15 +5454,16 @@ if (url.pathname === '/rh/equipe-etp' && request.method === 'GET') {
     if (!/^\d{4}-\d{2}$/.test(mois)) { const mo = await env.DB.prepare('SELECT MAX(mois) AS mois FROM rh_effectif_site_mensuel WHERE site_reconnu = 1').first(); mois = mo && mo.mois; }
     if (!mois) return j({ ok: false, error: 'Aucun effectif RH importé' }, 404);
     const { results } = await env.DB.prepare(
-      `SELECT es.code_site AS code, (COALESCE(em.prenom, '') || ' ' || COALESCE(em.nom, '')) AS nom, em.poste AS poste, es.poids AS poids, ${RH_COEF_ETP_SQL} AS coef
+      `SELECT es.code_site AS code, (COALESCE(em.prenom, '') || ' ' || COALESCE(em.nom, '')) AS nom, em.poste AS poste, es.poids AS poids, ${RH_COEF_ETP_SQL} AS coef, a.longue_duree AS ld
        FROM rh_effectif_site_mensuel es JOIN rh_effectif_mensuel em ON em.mois = es.mois AND em.matricule = es.matricule
+       LEFT JOIN rh_agenda_mensuel a ON a.mois = es.mois AND a.matricule = es.matricule
        WHERE es.mois = ? AND es.site_reconnu = 1 ORDER BY es.code_site, em.nom, em.prenom`
     ).bind(mois).all();
     const r2 = x => Math.round(Number(x) * 100) / 100;
     const magasins = {};
     for (const r of (results || [])) {
       const poids = Number(r.poids) || 0, coef = Number(r.coef);
-      (magasins[r.code] = magasins[r.code] || []).push({ nom: String(r.nom || '').trim(), poste: r.poste || '', poids: r2(poids), coef: r2(coef), etp: r2(poids * coef) });
+      (magasins[r.code] = magasins[r.code] || []).push({ nom: String(r.nom || '').trim(), poste: r.poste || '', poids: r2(poids), coef: r2(coef), etp: r2(poids * coef), ld: r.ld ? 1 : 0 });
     }
     return j({ ok: true, mois, magasins });
   } catch (e) { return j({ ok: false, error: 'Lecture impossible : ' + String(e && e.message || e) }, 500); }
