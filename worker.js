@@ -176,6 +176,20 @@ const RH_MALADIE_AT_COLS = [
 const RH_MATERNITE_PARENTAL_COLS = ['Congé maternité', 'Congé paternité', 'Congé Parental'];
 const RH_LD_MATERNITE_PARENTAL_MIN_JOURS = 15; // seuil validé par Olivier le 08/10
 
+// 05/12/2026 — nouvelle règle « longue durée » validée par Olivier : absence TOTALE (aucun jour de
+// présence dans le mois) sur au moins 2 mois consécutifs, tout type d'absence sauf journée école,
+// congés payés et congés sans solde (qui ne comptent pas comme absence). Remplace les anciennes règles
+// « maladie/AT 2 mois de suite » et « maternité/parental ≥ 15 jours », qui marquaient à tort des
+// personnes présentes une bonne partie du mois et ratait les autres types d'absence.
+const RH_ABSENCE_TOTALE_COLS = [
+  'Absence maladie', 'Absence maladie (Alsace Moselle)',
+  'Absence Accident Travail', 'Absence Accident Travail (Alsace Moselle)',
+  'Absence non payée', 'Chômage Partiel',
+  'Congé maternité', 'Congé paternité', 'Congé Parental', 'Congé Supplémentaire Naissance',
+  'Temps partiel Thérapeutique', 'Naissance', 'Mariage/Pacs', 'Décès', 'Garde Enfants', 'Evènement religieux',
+  'Congé Performance', 'Congés Ancienneté', 'Repos Anniversaire', 'Récupération',
+];
+
 function rhSommeColonnes(row, cols) {
   return cols.reduce((acc, c) => acc + rhNum(row[c]), 0);
 }
@@ -7649,10 +7663,13 @@ if (url.pathname === '/rh-import/agenda') {
 
     const joursCalendaires = rhJoursDansMois(mois);
     const moisPrecedent = rhMoisPrecedent(mois);
+    // 05/12/2026 : colonne absence_totale (1 = aucun jour de présence dans le mois, avec au moins un jour
+    // d'absence d'un type retenu). Ajoutée à la volée, comme les autres colonnes ajoutées après coup.
+    try { await env.DB.prepare('ALTER TABLE rh_agenda_mensuel ADD COLUMN absence_totale INTEGER').run(); } catch (e) { /* colonne déjà présente */ }
     const { results: prevRows } = await env.DB.prepare(
-      `SELECT matricule, maladie_at_jours FROM rh_agenda_mensuel WHERE mois = ?`
+      `SELECT matricule, absence_totale FROM rh_agenda_mensuel WHERE mois = ?`
     ).bind(moisPrecedent).all();
-    const maladieAtMoisPrecedent = new Map(prevRows.map(r => [r.matricule, r.maladie_at_jours || 0]));
+    const absenceTotaleMoisPrecedent = new Map(prevRows.map(r => [matKey(r.matricule), r.absence_totale ? 1 : 0]));
 
     const now = new Date().toISOString();
     const stmts = [];
@@ -7668,41 +7685,36 @@ if (url.pathname === '/rh-import/agenda') {
       const joursGroupeA = rhSommeColonnes(row, RH_GROUPE_A_COLS);
       const joursGroupeB = rhSommeColonnes(row, RH_GROUPE_B_COLS);
       const maladieAtJours = rhSommeColonnes(row, RH_MALADIE_AT_COLS);
-      const maternitéParentalJours = rhSommeColonnes(row, RH_MATERNITE_PARENTAL_COLS);
       const reposHebdo = rhNum(row['Repos hebdomadaire']);
       const feries = rhNum(row['Férié']);
       const fermeture = rhNum(row['Jour de fermeture']);
       const joursOuvresTheoriques = joursCalendaires - reposHebdo - feries - fermeture;
 
-      let longueDuree = 0;
-      // 08/10 : maternité/paternité/parental = longue durée seulement à partir
-      // de RH_LD_MATERNITE_PARENTAL_MIN_JOURS jours dans le mois (avant : dès
-      // 1 jour — cas Claye-Souilly, 2 jours de parental comptés en longue durée).
-      if (maternitéParentalJours >= RH_LD_MATERNITE_PARENTAL_MIN_JOURS) {
-        longueDuree = 1;
-      } else if (maladieAtJours > 0 && (maladieAtMoisPrecedent.get(matricule) || 0) > 0) {
-        longueDuree = 1;
-      }
+      // Absence totale du mois : aucun jour de présence et au moins un jour d'absence retenu. Longue durée =
+      // absence totale ce mois-ci ET le mois précédent (le mois précédent doit donc avoir été importé).
+      const absenceTotale = (rhNum(row['Nombre de jours de présence']) === 0 && rhSommeColonnes(row, RH_ABSENCE_TOTALE_COLS) > 0) ? 1 : 0;
+      const longueDuree = (absenceTotale && absenceTotaleMoisPrecedent.get(matKey(matricule))) ? 1 : 0;
       if (longueDuree) nbLongueDuree++;
 
       stmts.push(env.DB.prepare(
-        `INSERT INTO rh_agenda_mensuel (mois, matricule, type_contrat, jours_groupe_a, jours_groupe_b, jours_calendaires, jours_repos_hebdo, jours_feries, jours_fermeture_magasin, jours_ouvres_theoriques, maladie_at_jours, longue_duree, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO rh_agenda_mensuel (mois, matricule, type_contrat, jours_groupe_a, jours_groupe_b, jours_calendaires, jours_repos_hebdo, jours_feries, jours_fermeture_magasin, jours_ouvres_theoriques, maladie_at_jours, longue_duree, created_at, absence_totale)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(mois, matricule) DO UPDATE SET
            type_contrat=excluded.type_contrat, jours_groupe_a=excluded.jours_groupe_a, jours_groupe_b=excluded.jours_groupe_b,
            jours_calendaires=excluded.jours_calendaires, jours_repos_hebdo=excluded.jours_repos_hebdo, jours_feries=excluded.jours_feries,
            jours_fermeture_magasin=excluded.jours_fermeture_magasin, jours_ouvres_theoriques=excluded.jours_ouvres_theoriques,
-           maladie_at_jours=excluded.maladie_at_jours, longue_duree=excluded.longue_duree, created_at=excluded.created_at
+           maladie_at_jours=excluded.maladie_at_jours, longue_duree=excluded.longue_duree, created_at=excluded.created_at, absence_totale=excluded.absence_totale
          WHERE rh_agenda_mensuel.type_contrat IS NOT excluded.type_contrat OR rh_agenda_mensuel.jours_groupe_a IS NOT excluded.jours_groupe_a
             OR rh_agenda_mensuel.jours_groupe_b IS NOT excluded.jours_groupe_b OR rh_agenda_mensuel.jours_calendaires IS NOT excluded.jours_calendaires
             OR rh_agenda_mensuel.jours_repos_hebdo IS NOT excluded.jours_repos_hebdo OR rh_agenda_mensuel.jours_feries IS NOT excluded.jours_feries
             OR rh_agenda_mensuel.jours_fermeture_magasin IS NOT excluded.jours_fermeture_magasin
             OR rh_agenda_mensuel.jours_ouvres_theoriques IS NOT excluded.jours_ouvres_theoriques
-            OR rh_agenda_mensuel.maladie_at_jours IS NOT excluded.maladie_at_jours OR rh_agenda_mensuel.longue_duree IS NOT excluded.longue_duree`
+            OR rh_agenda_mensuel.maladie_at_jours IS NOT excluded.maladie_at_jours OR rh_agenda_mensuel.longue_duree IS NOT excluded.longue_duree
+            OR rh_agenda_mensuel.absence_totale IS NOT excluded.absence_totale`
       ).bind(
         mois, matricule, String(row['Type contrat'] ?? '').trim() || null,
         joursGroupeA, joursGroupeB, joursCalendaires, reposHebdo, feries, fermeture, joursOuvresTheoriques,
-        maladieAtJours, longueDuree, now
+        maladieAtJours, longueDuree, now, absenceTotale
       ));
     }
 
