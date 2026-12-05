@@ -38,6 +38,9 @@ async function calculReseau(ctx, env) {
   // Année incomplète : le CA cumulé est projeté à fin décembre (× 12 / mois écoulés) pour comparer à l'objectif annuel
   const nbMois = Math.min(12, Math.max(1, parseInt(String(res.mois).slice(5, 7), 10) || 12));
   const facteurCA = 12 / nbMois;
+  // Corrections saisies à la main pendant l'entretien (CA personnel / CA magasin, avec explication) : l'augmentation est recalculée avec elles
+  const corr = {};
+  ((await env.DB.prepare('SELECT code, matricule, data_json FROM ea_saisies').all()).results || []).forEach(x => { try { const d = JSON.parse(x.data_json); if (d.corrections && Object.keys(d.corrections).length && !d.absent) corr[x.code + '|' + x.matricule] = { c: d.corrections, m: d.motifs || {} }; } catch (e) { } });
   const lignes = [], vus = new Set();
   for (const p of Object.values(res.personnes || {})) {
     const s = sal[p.matricule]; vus.add(p.matricule);
@@ -46,6 +49,14 @@ async function calculReseau(ctx, env) {
     const code = codes[0] || null, mag = code ? (res.magasins || {})[code] : null;
     const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag, { facteurCA });
     if (code && nbObj[code] != null) r.nbObjectifs = nbObj[code]; // tableau d'Olivier : prioritaire sur le décompte automatique
+    const cp = codes.map(c => corr[c + '|' + p.matricule]).find(Boolean), corrige = [];
+    if (cp) {
+      r.origine = { caPerso: r.caPerso, caMagasin: r.caMagasin };
+      const vp = Number(cp.c.caPerso), vm = Number(cp.c.caMagasin);
+      if (cp.c.caPerso != null && cp.c.caPerso !== '' && Number.isFinite(vp) && cp.m.caPerso) { r.caPerso = vp; r.caPersoAtteint = r.objectifProrata != null && r.objectifProrata > 0 && vp >= r.objectifProrata; corrige.push('caPerso'); }
+      if (cp.c.caMagasin != null && cp.c.caMagasin !== '' && Number.isFinite(vm) && cp.m.caMagasin) { r.caMagasin = vm; r.caMagasinAtteint = !!(r.objectifMagasin && vm >= r.objectifMagasin); corrige.push('caMagasin'); }
+    }
+    r.corrige = corrige;
     const c = calculer({ poste: p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
     if (!s) c.alertes.push('Absent(e) du tableau de salaires');
     if (codes.length > 1) c.alertes.push('Plusieurs magasins (' + codes.join(', ') + ') : résultats du magasin ' + code);
@@ -235,7 +246,7 @@ export async function traiterEntretienAnnuel(ctx) {
         return {
           matricule: l.matricule, nom: l.nom, prenom: l.prenom, poste: l.poste, entree: l.entree, nouveau,
           manager: String(l.poste || '').toLowerCase().includes('manager'),
-          resultats: { caPersoAtteint: ap.caPersoAtteint, caMagasinAtteint: ap.caMagasinAtteint, statsOk: ap.statsOk, statsTotal: ap.statsTotal, criteres: ap.criteres, objectifPerso: ap.objectifPerso, objectifProrata: ap.objectifProrata, caPerso: ap.caPerso, caMagasin: ap.caMagasin, objectifMagasin: ap.objectifMagasin, mystere: ap.mystere, projete: ap.projete },
+          resultats: { caPersoAtteint: ap.caPersoAtteint, caMagasinAtteint: ap.caMagasinAtteint, statsOk: ap.statsOk, statsTotal: ap.statsTotal, criteres: ap.criteres, objectifPerso: ap.objectifPerso, objectifProrata: ap.objectifProrata, origine: ap.origine || null, corrige: ap.corrige || [], caPerso: ap.caPerso, caMagasin: ap.caMagasin, objectifMagasin: ap.objectifMagasin, mystere: ap.mystere, projete: ap.projete },
           augmentation: (nouveau || l.manuel) ? null : { montant: c.montant || 0, fixe: c.augFixeTpsTravail || 0, primeObj: c.augPrime || 0, expertCas2: !!c.expertCas2Bloque, motifs: [c.excedentFixe > 0 && !c.salaireDejaPlafond ? 'salaire' : null, c.excedentPrime > 0 ? 'prime' : null, c.salaireDejaPlafond ? 'expert' : null].filter(Boolean), primeExpert: c.primeExpert || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
           gratifications: (nouveau || l.manuel) ? null : gratifications(String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
           salaireAr: vueManager || !l.salaire ? null : { heures: l.salaire.heures, salaire39: l.salaire.salaire39, primeObj: l.salaire.primeObj, nouveauSalaire39: c.nouveauSalaire39, nouvellePrimeObj: c.nouvellePrimeObj, plafond: c.plafond, salaireDejaPlafond: !!c.salaireDejaPlafond, primeDejaPlafond: !!c.primeDejaPlafond, alertes: c.alertes || [] },
