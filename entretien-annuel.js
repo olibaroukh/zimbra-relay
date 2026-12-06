@@ -173,16 +173,18 @@ export async function traiterEntretienAnnuel(ctx) {
     if (chemin === 'salaires-import' && request.method === 'POST') {
       const b = await request.json();
       const lignes = Array.isArray(b.lignes) ? b.lignes : [];
+      // Deux fichiers possibles, de même format : « succursales » (par défaut) et « franchises » ; chaque import ne remplace que ses propres lignes
+      const source = b.source === 'franchises' ? 'franchises' : 'succursales';
       const garde = [], vus = new Set();
       for (const l of lignes) {
         const m = mat(l.matricule); if (!m || vus.has(m)) continue; vus.add(m);
-        garde.push({ matricule: m, nom: txt(l.nom), prenom: txt(l.prenom), magasin: txt(l.magasin), posteExcel: txt(l.poste, 40), heures: num(l.heures), salaire39: num(l.salaire39), salaireTps: num(l.salaireTps), primeObj: num(l.primeObj) });
+        garde.push({ matricule: m, nom: txt(l.nom), prenom: txt(l.prenom), source, magasin: txt(l.magasin), posteExcel: txt(l.poste, 40), heures: num(l.heures), salaire39: num(l.salaire39), salaireTps: num(l.salaireTps), primeObj: num(l.primeObj) });
       }
       if (!garde.length) return rep({ ok: false, error: 'Aucune ligne exploitable (matricule + salaire)' }, 400);
       const maj = new Date().toISOString();
-      await env.DB.prepare('DELETE FROM ea_salaires').run();
+      await env.DB.prepare("DELETE FROM ea_salaires WHERE COALESCE(json_extract(data_json, '$.source'), 'succursales') = ?").bind(source).run();
       for (let i = 0; i < garde.length; i += 50) {
-        await env.DB.batch(garde.slice(i, i + 50).map(g => env.DB.prepare('INSERT INTO ea_salaires (matricule, data_json, maj_le) VALUES (?, ?, ?)').bind(g.matricule, JSON.stringify(g), maj)));
+        await env.DB.batch(garde.slice(i, i + 50).map(g => env.DB.prepare('INSERT OR REPLACE INTO ea_salaires (matricule, data_json, maj_le) VALUES (?, ?, ?)').bind(g.matricule, JSON.stringify(g), maj)));
       }
       return rep({ ok: true, nb: garde.length, maj });
     }
@@ -230,7 +232,8 @@ export async function traiterEntretienAnnuel(ctx) {
       const r = await env.DB.prepare('SELECT COUNT(*) AS nb, MAX(maj_le) AS maj FROM ea_salaires').first();
       const o = await env.DB.prepare('SELECT COUNT(*) AS nb, MAX(maj_le) AS maj FROM ea_objectifs').first();
       const m27 = await env.DB.prepare('SELECT COUNT(*) AS nb, MAX(maj_le) AS maj FROM ea_obj_mag2027').first();
-      return rep({ ok: true, salaires: r ? r.nb : 0, maj: r ? r.maj : null, objectifs: o ? o.nb : 0, majObjectifs: o ? o.maj : null, objMagasins: m27 ? m27.nb : 0, majObjMagasins: m27 ? m27.maj : null, cibles: CIBLES });
+      const fr = await env.DB.prepare("SELECT COUNT(*) AS nb, MAX(maj_le) AS maj FROM ea_salaires WHERE json_extract(data_json, '$.source') = 'franchises'").first();
+      return rep({ ok: true, salaires: r ? r.nb : 0, maj: r ? r.maj : null, salairesFranchises: fr ? fr.nb : 0, majFranchises: fr ? fr.maj : null, objectifs: o ? o.nb : 0, majObjectifs: o ? o.maj : null, objMagasins: m27 ? m27.nb : 0, majObjMagasins: m27 ? m27.maj : null, cibles: CIBLES });
     }
 
     // Calcul pour tout le réseau : résultats de l'année (Suivi Stats) + salaires importés
