@@ -59,6 +59,16 @@ async function calculReseau(ctx, env) {
     }
     r.corrige = corrige;
     const c = calculer({ poste: p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
+    // Prime de salaire expert : 500 € calculés automatiquement (on ne connaît pas l'historique) ; l'AR peut saisir le montant réellement dû
+    // (ex. 600 € si 500 € touchés l'an dernier, +100 € par an, plafond 1000 €). Au contrat : montant saisi + 100 € (700 € dans l'exemple).
+    // Ne concerne pas les primes exceptionnelles, indépendantes.
+    if (c.primeExpert > 0) {
+      c.primeExpertAuto = c.primeExpert; c.primeExpertContrat = c.primeExpert;
+      const vx = cp && cp.c.primeExpert != null && cp.c.primeExpert !== '' ? Number(cp.c.primeExpert) : NaN;
+      if (cp && cp.m.primeExpert && Number.isFinite(vx) && vx >= 0) {
+        c.primeExpert = Math.min(Math.round(vx), 1000); c.primeExpertContrat = Math.min(c.primeExpert + 100, 1000); corrige.push('primeExpert');
+      }
+    }
     if (!s) c.alertes.push('Absent(e) du tableau de salaires');
     if (codes.length > 1) c.alertes.push('Plusieurs magasins (' + codes.join(', ') + ') : résultats du magasin ' + code);
     lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj } : null });
@@ -248,7 +258,7 @@ export async function traiterEntretienAnnuel(ctx) {
           matricule: l.matricule, nom: l.nom, prenom: l.prenom, poste: l.poste, entree: l.entree, nouveau,
           manager: String(l.poste || '').toLowerCase().includes('manager'),
           resultats: { caPersoAtteint: ap.caPersoAtteint, caMagasinAtteint: ap.caMagasinAtteint, statsOk: ap.statsOk, statsTotal: ap.statsTotal, criteres: ap.criteres, objectifPerso: ap.objectifPerso, objectifProrata: ap.objectifProrata, origine: ap.origine || null, corrige: ap.corrige || [], caPerso: ap.caPerso, caMagasin: ap.caMagasin, objectifMagasin: ap.objectifMagasin, mystere: ap.mystere, projete: ap.projete },
-          augmentation: (nouveau || l.manuel) ? null : { montant: c.montant || 0, fixe: c.augFixeTpsTravail || 0, primeObj: c.augPrime || 0, expertCas2: !!c.expertCas2Bloque, motifs: [c.excedentFixe > 0 && !c.salaireDejaPlafond ? 'salaire' : null, c.excedentPrime > 0 ? 'prime' : null, c.salaireDejaPlafond ? 'expert' : null].filter(Boolean), primeExpert: c.primeExpert || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
+          augmentation: (nouveau || l.manuel) ? null : { montant: c.montant || 0, fixe: c.augFixeTpsTravail || 0, primeObj: c.augPrime || 0, expertCas2: !!c.expertCas2Bloque, motifs: [c.excedentFixe > 0 && !c.salaireDejaPlafond ? 'salaire' : null, c.excedentPrime > 0 ? 'prime' : null, c.salaireDejaPlafond ? 'expert' : null].filter(Boolean), primeExpert: c.primeExpert || 0, primeExpertAuto: c.primeExpertAuto || 0, primeExpertContrat: c.primeExpertContrat || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
           gratifications: (nouveau || l.manuel) ? null : gratifications(String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
           salaireAr: vueManager || !l.salaire ? null : { heures: l.salaire.heures, salaire39: l.salaire.salaire39, primeObj: l.salaire.primeObj, nouveauSalaire39: c.nouveauSalaire39, nouvellePrimeObj: c.nouvellePrimeObj, plafond: c.plafond, salaireDejaPlafond: !!c.salaireDejaPlafond, primeDejaPlafond: !!c.primeDejaPlafond, alertes: c.alertes || [] },
           ajoute: !!l.ajoute, manuel: !!l.manuel,
