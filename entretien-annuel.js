@@ -20,6 +20,7 @@ async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_ajouts (code TEXT NOT NULL, matricule TEXT NOT NULL, data_json TEXT NOT NULL, maj_le TEXT, PRIMARY KEY (code, matricule))').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_derogations (code TEXT PRIMARY KEY, statut TEXT NOT NULL, moyenne REAL, motif TEXT, demande_par TEXT, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_obj_mag2027 (code TEXT PRIMARY KEY, objectif REAL NOT NULL, maj_le TEXT)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_swot (code TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_objectifs (code TEXT PRIMARY KEY, nb INTEGER NOT NULL, maj_le TEXT)').run();
 }
@@ -209,7 +210,7 @@ export async function traiterEntretienAnnuel(ctx) {
     if (chemin === 'reinitialiser' && request.method === 'POST') {
       const b = await request.json();
       if (b.confirmation !== 'EFFACER') return rep({ ok: false, error: 'Confirmation manquante' }, 400);
-      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations']) await env.DB.prepare('DELETE FROM ' + t).run();
+      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot']) await env.DB.prepare('DELETE FROM ' + t).run();
       return rep({ ok: true });
     }
 
@@ -255,7 +256,7 @@ export async function traiterEntretienAnnuel(ctx) {
           saisie: saisies[l.matricule] || null,
         };
       });
-      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null });
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, swot: await (async () => { const x = await env.DB.prepare('SELECT data_json, maj_le FROM ea_swot WHERE code = ?').bind(code).first(); let d = {}; try { d = x ? JSON.parse(x.data_json) : {}; } catch (e) { } return { s: d.s || '', w: d.w || '', o: d.o || '', t: d.t || '', envois: d.envois || {}, maj: x ? x.maj_le : null }; })(), moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null });
     }
 
     // Enveloppe de l'AR : répartition libre (part fixe / part prime d'objectif) entre les personnes non expertes, dans la limite de 260 €
@@ -304,6 +305,43 @@ export async function traiterEntretienAnnuel(ctx) {
       let d = {}; try { d = JSON.parse(ex.data_json); } catch (e) { }
       d.envoyeLe = new Date().toISOString(); d.envoyeA = dest;
       await env.DB.prepare('UPDATE ea_saisies SET data_json = ? WHERE code = ? AND matricule = ?').bind(JSON.stringify(d), code, m).run();
+      return rep({ ok: true, envoyeA: dest, erreurs });
+    }
+
+    // SWOT du magasin (4 zones de texte) : saisi par le manager / l'AR, verrouillé pour le manager après validation de l'équipe par l'AR
+    if (chemin === 'swot' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20);
+      if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
+      const val = await env.DB.prepare('SELECT 1 AS x FROM ea_validations WHERE code = ?').bind(code).first();
+      if (val && b.parAr !== true) return rep({ ok: false, error: 'Équipe validée : seul l\'animateur réseau peut modifier le SWOT' }, 409);
+      const ex = await env.DB.prepare('SELECT data_json FROM ea_swot WHERE code = ?').bind(code).first();
+      let d = {}; try { d = ex ? JSON.parse(ex.data_json) : {}; } catch (e) { }
+      for (const k of ['s', 'w', 'o', 't']) d[k] = txt(b[k], 900);
+      await env.DB.prepare('INSERT INTO ea_swot (code, data_json, maj_le) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le').bind(code, JSON.stringify(d), new Date().toISOString()).run();
+      return rep({ ok: true });
+    }
+    // Envoi du SWOT ou des règles du jeu (PDF fabriqué par la page) au magasin et à l'animateur réseau : équipe validée obligatoire
+    if (chemin === 'envoyer-document' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20), type = b.type === 'regles' ? 'regles' : (b.type === 'swot' ? 'swot' : null);
+      const pdf = typeof b.pdfBase64 === 'string' && /^[A-Za-z0-9+/=]+$/.test(b.pdfBase64) && b.pdfBase64.length < 6e6 ? b.pdfBase64 : null;
+      if (!code || !type || !pdf) return rep({ ok: false, error: 'Document PDF manquant' }, 400);
+      if (!(await env.DB.prepare('SELECT 1 AS x FROM ea_validations WHERE code = ?').bind(code).first())) return rep({ ok: false, error: 'L\'équipe doit d\'abord être validée par l\'animateur réseau' }, 409);
+      let mags = []; try { mags = await ctx.magasins(); } catch (e) { }
+      const mag = mags.find(x => String(x.code) === code) || {};
+      const dest = [...new Set([mag.email, mag.animateurEmail].filter(Boolean))];
+      if (!dest.length) return rep({ ok: false, error: 'Aucune adresse mail (magasin ou animateur) dans le référentiel' }, 422);
+      if (!ctx.envoyerMail) return rep({ ok: false, error: 'Envoi de mail indisponible' }, 503);
+      const lib = String(mag.libelle || code).replace(/[<>&]/g, ''), nomDoc = type === 'swot' ? 'SWOT du magasin' : 'Règles du jeu 2027';
+      const fichier = txt(b.filename, 120).replace(/[^\w .()-]/g, '_') || (nomDoc + '.pdf');
+      const sujet = nomDoc + ' — ' + lib;
+      const corps = '<p>Bonjour,</p><p>Veuillez trouver ci-joint : <b>' + nomDoc + '</b> du magasin ' + lib + ', validé avec l\'animateur réseau lors des entretiens annuels.</p><p>Cordialement,<br>Suivi Managers — Optical Center</p>';
+      const erreurs = [];
+      for (const to of dest) { try { await ctx.envoyerMail({ to, subject: sujet, bodyHtml: corps, pdfBase64: pdf, filename: fichier }); } catch (e) { erreurs.push(to + ' : ' + String(e && e.message || e)); } }
+      if (erreurs.length === dest.length) return rep({ ok: false, error: 'Envoi impossible : ' + erreurs.join(' ; ') }, 502);
+      const ex = await env.DB.prepare('SELECT data_json FROM ea_swot WHERE code = ?').bind(code).first();
+      let d = {}; try { d = ex ? JSON.parse(ex.data_json) : {}; } catch (e) { }
+      d.envois = Object.assign(d.envois || {}, { [type]: { le: new Date().toISOString(), a: dest } });
+      await env.DB.prepare('INSERT INTO ea_swot (code, data_json, maj_le) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET data_json = excluded.data_json').bind(code, JSON.stringify(d), new Date().toISOString()).run();
       return rep({ ok: true, envoyeA: dest, erreurs });
     }
 
