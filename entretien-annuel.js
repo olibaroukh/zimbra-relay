@@ -8,6 +8,8 @@ import { resultatsPersonne, CIBLES } from './entretien-annuel-criteres.js';
 
 const PARAMS_ENTREE_MAX = PARAMS.entreeMax;
 const ENVELOPPE_AR = 260; // enveloppe discrétionnaire par animateur réseau (€ brut / mois, tous ses magasins), 4/12/2026
+// Franchises ajoutées au périmètre (animatrice Vanessa : Montgeron, Vitry, Quincy, Fresnes) en plus des succursales
+const FRANCHISES_INCLUSES = ['247001', '247002', '247003', '247004'];
 const SEUIL_MOYENNE = 275000; // moyenne minimale des objectifs CA individuels 2027 (bruts, hors prorata) des collaborateurs d'un magasin
 const mat = v => { const s = String(v == null ? '' : v).trim().replace(/\.0+$/, '').replace(/^0+(?=\d)/, ''); return /^\d+$/.test(s) ? s : null; };
 const num = v => { if (v === '' || v == null) return null; const n = Number(String(v).replace(/[\s  ]/g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
@@ -32,9 +34,9 @@ async function calculReseau(ctx, env) {
   const sal = {};
   ((await env.DB.prepare('SELECT matricule, data_json FROM ea_salaires').all()).results || []).forEach(r => { try { sal[r.matricule] = JSON.parse(r.data_json); } catch (e) { } });
   const nbObj = {}; ((await env.DB.prepare('SELECT code, nb FROM ea_objectifs').all()).results || []).forEach(r => { nbObj[String(r.code)] = r.nb; });
-  // Seules les succursales sont concernées (franchises hors périmètre) : filtre sur le type du référentiel
+  // Succursales + les 4 franchises de FRANCHISES_INCLUSES (autres franchises hors périmètre) : filtre sur le type du référentiel
   const libelles = {}, succ = new Set(); let typesConnus = false;
-  try { (await ctx.magasins()).forEach(m => { libelles[String(m.code)] = m.libelle || ''; if (m.type) typesConnus = true; if (m.type === 'Succursale') succ.add(String(m.code)); }); } catch (e) { }
+  try { (await ctx.magasins()).forEach(m => { libelles[String(m.code)] = m.libelle || ''; if (m.type) typesConnus = true; if (m.type === 'Succursale' || FRANCHISES_INCLUSES.includes(String(m.code))) succ.add(String(m.code)); }); } catch (e) { }
   const filtrer = typesConnus && succ.size > 0;
   // Année incomplète : le CA cumulé est projeté à fin décembre (× 12 / mois écoulés) pour comparer à l'objectif annuel
   const nbMois = Math.min(12, Math.max(1, parseInt(String(res.mois).slice(5, 7), 10) || 12));
