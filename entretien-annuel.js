@@ -256,7 +256,7 @@ export async function traiterEntretienAnnuel(ctx) {
           saisie: saisies[l.matricule] || null,
         };
       });
-      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, swot: await (async () => { const x = await env.DB.prepare('SELECT data_json, maj_le FROM ea_swot WHERE code = ?').bind(code).first(); let d = {}; try { d = x ? JSON.parse(x.data_json) : {}; } catch (e) { } return { s: d.s || '', w: d.w || '', o: d.o || '', t: d.t || '', envois: d.envois || {}, maj: x ? x.maj_le : null }; })(), moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null });
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, swot: await (async () => { const x = await env.DB.prepare('SELECT data_json, maj_le FROM ea_swot WHERE code = ?').bind(code).first(); let d = {}; try { d = x ? JSON.parse(x.data_json) : {}; } catch (e) { } return { s: d.s || '', w: d.w || '', o: d.o || '', t: d.t || '', rx: d.rx || '', rs: d.rs || '', rt: d.rt || '', ri: d.ri || '', envois: d.envois || {}, maj: x ? x.maj_le : null }; })(), moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null });
     }
 
     // Enveloppe de l'AR : répartition libre (part fixe / part prime d'objectif) entre les personnes non expertes, dans la limite de 260 €
@@ -308,7 +308,7 @@ export async function traiterEntretienAnnuel(ctx) {
       return rep({ ok: true, envoyeA: dest, erreurs });
     }
 
-    // SWOT du magasin (4 zones de texte) : saisi par le manager / l'AR, verrouillé pour le manager après validation de l'équipe par l'AR
+    // SWOT du magasin (4 zones de texte) et règles du jeu (4 zones de texte) : saisi par le manager / l'AR, verrouillé pour le manager après validation de l'équipe par l'AR
     if (chemin === 'swot' && request.method === 'POST') {
       const b = await request.json(), code = txt(b.code, 20);
       if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
@@ -316,7 +316,8 @@ export async function traiterEntretienAnnuel(ctx) {
       if (val && b.parAr !== true) return rep({ ok: false, error: 'Équipe validée : seul l\'animateur réseau peut modifier le SWOT' }, 409);
       const ex = await env.DB.prepare('SELECT data_json FROM ea_swot WHERE code = ?').bind(code).first();
       let d = {}; try { d = ex ? JSON.parse(ex.data_json) : {}; } catch (e) { }
-      for (const k of ['s', 'w', 'o', 't']) d[k] = txt(b[k], 900);
+      // SWOT (s, w, o, t) et règles du jeu = exigences, souhaits, tolérances, interdits (rx, rs, rt, ri) : seules les zones envoyées sont modifiées
+      for (const k of ['s', 'w', 'o', 't', 'rx', 'rs', 'rt', 'ri']) if (b[k] !== undefined) d[k] = txt(b[k], 900);
       await env.DB.prepare('INSERT INTO ea_swot (code, data_json, maj_le) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le').bind(code, JSON.stringify(d), new Date().toISOString()).run();
       return rep({ ok: true });
     }
