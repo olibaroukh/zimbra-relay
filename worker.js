@@ -1014,7 +1014,7 @@ if (r.ok && jeton) { _idd = { base, variante: nom, token: jeton, at: Date.now() 
 const err = new Error('Connexion IDdigital impossible'); err.essais = essais; throw err;
 }
 // Envoi d'un PDF vers l'écran d'un magasin (code Suivi Stats) dans une catégorie IDdigital
-const IDD_TYPES = ['stats-tracking', 'month-stats', 'bilan-ar', 'task-sheet'];
+const IDD_TYPES = ['stats-tracking', 'month-stats', 'bilan-ar', 'task-sheet', 'game-rules'];
 // Bilan AR : le bilan de passage va dans la section « Animateur Réseau » (consigne d'Olivier, 05/11/2026)
 async function iddSectionAnimateur(c) {
 const r = await fetch(`${c.base}/${encodeURIComponent(c.token)}/v1.0/bilan-ar/sections`, { headers: { Accept: 'application/json' } });
@@ -5488,7 +5488,8 @@ if (url.pathname === '/rh/equipe-etp' && request.method === 'GET') {
 if (url.pathname.startsWith('/entretien-annuel/')) {
 return await traiterEntretienAnnuel({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession, storeSecret: STORE_SECRET,
   autoriseMagasin: async (ar, code) => { if (ar === 'ALL') return true; if (emailIdent(ar)) await chargerPerimetreIdent(ar); const c = String(code).replace(/^0+(?=\d)/, ''); return voitMagasin((await getMagasinsServerSide()).find(x => x.code === c), ar); },
-  envoyerMail: o => zimbraSendMailWithAttachment(env, o) });
+  envoyerMail: o => zimbraSendMailWithAttachment(env, o),
+  envoyerEcran: (code, pdfB64, nom) => iddEnvoyer(env, 'game-rules', code, pdfB64, nom) });
 }
 
 // Connexion d'un poste magasin : code magasin + code PIN → session magasin (≈ 13 mois). 5 essais ratés → 15 min de blocage.

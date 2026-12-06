@@ -329,16 +329,24 @@ export async function traiterEntretienAnnuel(ctx) {
       if (!(await env.DB.prepare('SELECT 1 AS x FROM ea_validations WHERE code = ?').bind(code).first())) return rep({ ok: false, error: 'L\'équipe doit d\'abord être validée par l\'animateur réseau' }, 409);
       let mags = []; try { mags = await ctx.magasins(); } catch (e) { }
       const mag = mags.find(x => String(x.code) === code) || {};
-      const dest = [...new Set([mag.email, mag.animateurEmail].filter(Boolean))];
-      if (!dest.length) return rep({ ok: false, error: 'Aucune adresse mail (magasin ou animateur) dans le référentiel' }, 422);
-      if (!ctx.envoyerMail) return rep({ ok: false, error: 'Envoi de mail indisponible' }, 503);
-      const lib = String(mag.libelle || code).replace(/[<>&]/g, ''), nomDoc = type === 'swot' ? 'SWOT du magasin' : 'Règles du jeu 2027';
+      const lib = String(mag.libelle || code).replace(/[<>&]/g, ''), nomDoc = type === 'swot' ? 'SWOT du magasin' : 'Règles du jeu';
       const fichier = txt(b.filename, 120).replace(/[^\w .()-]/g, '_') || (nomDoc + '.pdf');
-      const sujet = nomDoc + ' — ' + lib;
-      const corps = '<p>Bonjour,</p><p>Veuillez trouver ci-joint : <b>' + nomDoc + '</b> du magasin ' + lib + ', validé avec l\'animateur réseau lors des entretiens annuels.</p><p>Cordialement,<br>Suivi Managers — Optical Center</p>';
-      const erreurs = [];
-      for (const to of dest) { try { await ctx.envoyerMail({ to, subject: sujet, bodyHtml: corps, pdfBase64: pdf, filename: fichier }); } catch (e) { erreurs.push(to + ' : ' + String(e && e.message || e)); } }
-      if (erreurs.length === dest.length) return rep({ ok: false, error: 'Envoi impossible : ' + erreurs.join(' ; ') }, 502);
+      let dest, erreurs = [];
+      if (type === 'regles') {
+        // Règles du jeu : envoyées directement sur l'écran cockpit du magasin (IDdigital, catégorie « game-rules »), pas par mail
+        if (!ctx.envoyerEcran) return rep({ ok: false, error: 'Envoi vers l\'écran du magasin indisponible' }, 503);
+        let r; try { r = await ctx.envoyerEcran(code, pdf, fichier); } catch (e) { return rep({ ok: false, error: 'Envoi vers l\'écran impossible : ' + String(e && e.message || e) }, 502); }
+        if (!r || !r.ok) return rep({ ok: false, error: r && r.erreur ? 'Envoi vers l\'écran impossible : ' + r.erreur : 'L\'écran du magasin a refusé le document (statut ' + (r && r.statut) + ')' }, 502);
+        dest = ['écran du magasin'];
+      } else {
+        dest = [...new Set([mag.email, mag.animateurEmail].filter(Boolean))];
+        if (!dest.length) return rep({ ok: false, error: 'Aucune adresse mail (magasin ou animateur) dans le référentiel' }, 422);
+        if (!ctx.envoyerMail) return rep({ ok: false, error: 'Envoi de mail indisponible' }, 503);
+        const sujet = nomDoc + ' — ' + lib;
+        const corps = '<p>Bonjour,</p><p>Veuillez trouver ci-joint : <b>' + nomDoc + '</b> du magasin ' + lib + ', validé avec l\'animateur réseau lors des entretiens annuels.</p><p>Cordialement,<br>Suivi Managers — Optical Center</p>';
+        for (const to of dest) { try { await ctx.envoyerMail({ to, subject: sujet, bodyHtml: corps, pdfBase64: pdf, filename: fichier }); } catch (e) { erreurs.push(to + ' : ' + String(e && e.message || e)); } }
+        if (erreurs.length === dest.length) return rep({ ok: false, error: 'Envoi impossible : ' + erreurs.join(' ; ') }, 502);
+      }
       const ex = await env.DB.prepare('SELECT data_json FROM ea_swot WHERE code = ?').bind(code).first();
       let d = {}; try { d = ex ? JSON.parse(ex.data_json) : {}; } catch (e) { }
       d.envois = Object.assign(d.envois || {}, { [type]: { le: new Date().toISOString(), a: dest } });
