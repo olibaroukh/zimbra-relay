@@ -60,10 +60,10 @@ async function calculReseau(ctx, env) {
     r.corrige = corrige;
     const c = calculer({ poste: p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
     // Prime de salaire expert : 500 € calculés automatiquement (on ne connaît pas l'historique) ; l'AR peut saisir le montant réellement dû
-    // (ex. 600 € si 500 € touchés l'an dernier, +100 € par an, plafond 1000 €). Au contrat : montant saisi + 100 € (700 € dans l'exemple).
+    // (ex. 600 € si 500 € touchés l'an dernier, +100 € par an, plafond 1000 €). Au contrat : toujours le montant à verser + 100 € (600 € en automatique, 700 € dans l'exemple).
     // Ne concerne pas les primes exceptionnelles, indépendantes.
     if (c.primeExpert > 0) {
-      c.primeExpertAuto = c.primeExpert; c.primeExpertContrat = c.primeExpert;
+      c.primeExpertAuto = c.primeExpert; c.primeExpertContrat = Math.min(c.primeExpert + 100, 1000);
       const vx = cp && cp.c.primeExpert != null && cp.c.primeExpert !== '' ? Number(cp.c.primeExpert) : NaN;
       if (cp && cp.m.primeExpert && Number.isFinite(vx) && vx >= 0) {
         c.primeExpert = Math.min(Math.round(vx), 1000); c.primeExpertContrat = Math.min(c.primeExpert + 100, 1000); corrige.push('primeExpert');
