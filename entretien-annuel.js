@@ -432,8 +432,9 @@ export async function traiterEntretienAnnuel(ctx) {
       const moy = await moyenneEquipe(env, r, code);
       if (moy.valeur == null) return rep({ ok: false, error: 'Aucun objectif saisi' }, 409);
       if (!moy.sous) return rep({ ok: false, error: 'La moyenne atteint déjà le seuil' }, 409);
-      await env.DB.prepare('INSERT INTO ea_derogations (code, statut, moyenne, motif, demande_par, maj_le) VALUES (?, \'demandee\', ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET statut = \'demandee\', moyenne = excluded.moyenne, motif = excluded.motif, demande_par = excluded.demande_par, maj_le = excluded.maj_le').bind(code, moy.valeur, motif, txt(estAdmin ? 'Olivier' : ar, 80), new Date().toISOString()).run();
-      return rep({ ok: true });
+      await env.DB.prepare('INSERT INTO ea_derogations (code, statut, moyenne, motif, demande_par, maj_le) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET statut = excluded.statut, moyenne = excluded.moyenne, motif = excluded.motif, demande_par = excluded.demande_par, maj_le = excluded.maj_le').bind(code, FRANCHISES_INCLUSES.includes(code) ? 'accordee' : 'demandee', moy.valeur, motif, txt(estAdmin ? 'Olivier' : ar, 80), new Date().toISOString()).run();
+      // Magasins de Vanessa : l'AR est autonome, sa dérogation est accordée d'office (motif conservé)
+      return rep({ ok: true, accordee: FRANCHISES_INCLUSES.includes(code) });
     }
     if (chemin === 'derogations' && request.method === 'GET') {
       const mags = ctx.magasins ? await ctx.magasins() : [];
