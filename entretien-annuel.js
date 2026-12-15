@@ -292,8 +292,11 @@ export async function traiterEntretienAnnuel(ctx) {
       const r = await calculReseau(ctx, env);
       if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
       const envs = {};
-      ((await env.DB.prepare('SELECT matricule, data_json FROM ea_saisies').all()).results || []).forEach(x => { try { const e = JSON.parse(x.data_json).enveloppe; if (e) envs[x.matricule] = e; } catch (er) { } });
-      r.lignes.forEach(l => { if (envs[l.matricule]) l.enveloppe = envs[l.matricule]; });
+      const sais = {};
+      ((await env.DB.prepare('SELECT matricule, data_json, statut FROM ea_saisies').all()).results || []).forEach(x => { try { const d = JSON.parse(x.data_json); if (d.enveloppe) envs[x.matricule] = d.enveloppe; sais[x.matricule] = { objectif2027: d.objectif2027 == null ? null : d.objectif2027, absent: !!d.absent, statut: x.statut }; } catch (er) { } });
+      const vals = {};
+      ((await env.DB.prepare('SELECT code FROM ea_validations').all()).results || []).forEach(x => { vals[String(x.code)] = true; });
+      r.lignes.forEach(l => { if (envs[l.matricule]) l.enveloppe = envs[l.matricule]; l.saisieExport = Object.assign({ objectif2027: null, absent: false, statut: null }, sais[l.matricule] || {}, { valide: !!(l.codes || []).some(c => vals[String(c)]) }); });
       return rep(r);
     }
 
