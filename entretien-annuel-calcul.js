@@ -26,6 +26,7 @@ export const PARAMS = {
 // Réglages modifiables par Olivier (table ea_reglages, écran « Réglages de l'entretien annuel ») : valeurs par défaut.
 export const REGLAGES_DEFAUT = {
   seuilMoyenne: 275000,       // moyenne minimale des objectifs CA individuels 2027 d'un magasin (€)
+  seuilEcoleJours: 10,        // en dessous de ce nombre de journées école sur l'année, la personne n'est pas considérée comme alternante (formation ponctuelle)
   seuilAbsenceJours: 10,      // à partir de ce nombre de jours d'absence sur l'année, l'augmentation est réduite du taux d'absence
   // Types d'absence (colonnes du « Rapport agenda validés ») comptés dans le taux d'absence.
   // Ni congés payés, ni congés sans solde, ni fériés, repos, récupération, journées école (traitées à part), ni événements familiaux.
@@ -50,8 +51,9 @@ export function presenceEtAbsences(mois, reglages = REGLAGES_DEFAUT) {
     }
   }
   const seuil = reglages.seuilAbsenceJours == null ? REGLAGES_DEFAUT.seuilAbsenceJours : reglages.seuilAbsenceJours;
-  if (!(ref > 0)) return { moisCouverts: vus.size, ref: 0, joursEcole: 0, joursAbsence: 0, tauxPresence: null, tauxAbsence: null, seuilAbsenceJours: seuil, absenceRetenue: false };
-  const tauxPresence = ecole > 0 ? Math.max(0, Math.min(1, 1 - ecole / ref)) : null;     // null = pas alternant : pas de prorata de l'objectif
+  if (!(ref > 0)) return { moisCouverts: vus.size, ref: 0, joursEcole: 0, joursAbsence: 0, tauxPresence: null, tauxAbsence: null, seuilAbsenceJours: seuil, seuilEcoleJours: reglages.seuilEcoleJours == null ? REGLAGES_DEFAUT.seuilEcoleJours : reglages.seuilEcoleJours, absenceRetenue: false };
+  const seuilEcole = reglages.seuilEcoleJours == null ? REGLAGES_DEFAUT.seuilEcoleJours : reglages.seuilEcoleJours;
+  const tauxPresence = ecole > 0 && ecole >= seuilEcole ? Math.max(0, Math.min(1, 1 - ecole / ref)) : null;     // null = pas alternant : pas de prorata de l'objectif
   const tauxAbsence = Math.max(0, Math.min(1, absences / ref));
   return { moisCouverts: vus.size, ref: r2(ref), joursEcole: r2(ecole), joursAbsence: r2(absences), tauxPresence: tauxPresence == null ? null : Math.round(tauxPresence * 1000) / 1000, tauxAbsence: Math.round(tauxAbsence * 1000) / 1000, seuilAbsenceJours: seuil, absenceRetenue: absences >= seuil && absences > 0 };
 }
