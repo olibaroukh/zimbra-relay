@@ -49,13 +49,30 @@ export const estAudio = poste => ['audioprothesiste', 'technicien audio'].includ
 export const SEUIL_PRORATA = { 2026: 1000000, 2027: 1100000 };
 export function prorataObjectif(objMag, seuil = SEUIL_PRORATA[2026]) { return nz(objMag) != null && objMag > 0 && objMag < seuil ? objMag / seuil : 1; }
 
+// opts.proratiseTaille : l'objectif individuel est déjà proratisé à la taille du magasin (Cosium) : pas de second prorata.
+// opts.tauxPresence : taux de présence d'un alternant (journées école, 0 à 1) ; opts.proratisePresence : objectif déjà ajusté à la présence.
+// Les deux prorata se cumulent. opts.mutations : [{ mag, mois }] pour une personne passée par plusieurs magasins dans l'année :
+// CA et objectif du magasin sont alors pondérés par le nombre de mois dans chaque magasin (le critère stat d'un manager reste celui de `mag`).
 export function resultatsPersonne(personne, mag, opts) {
-  const f = opts && opts.facteurCA > 0 ? opts.facteurCA : 1;
+  opts = opts || {};
+  const f = opts.facteurCA > 0 ? opts.facteurCA : 1;
   const s = personne.stats || {}, a = s.audio || {};
   const manager = norm(personne.poste) === 'manager';
-  const caMagasinAtteint = !!(mag && nz(mag.objectif) && nz(mag.ca) != null && mag.ca * f >= mag.objectif);
-  const pro = prorataObjectif(mag && mag.objectif, opts && opts.seuilProrata);
-  const objProrata = nz(s.obj) == null ? null : s.obj * pro;
+  const muts = (opts.mutations || []).filter(m => m && m.mag && Number(m.mois) > 0);
+  const totMois = muts.reduce((t, m) => t + Number(m.mois), 0);
+  let caMagasinAtteint, pro, objMagPondere = null, caMagPondere = null;
+  if (muts.length > 1) {
+    objMagPondere = muts.reduce((t, m) => t + Number(m.mois) / totMois * (nz(m.mag.objectif) || 0), 0);
+    caMagPondere = muts.reduce((t, m) => t + Number(m.mois) / totMois * (nz(m.mag.ca) == null ? 0 : m.mag.ca * f), 0);
+    caMagasinAtteint = objMagPondere > 0 && caMagPondere >= objMagPondere;
+    pro = muts.reduce((t, m) => t + Number(m.mois) / totMois * prorataObjectif(m.mag.objectif, opts.seuilProrata), 0);
+  } else {
+    caMagasinAtteint = !!(mag && nz(mag.objectif) && nz(mag.ca) != null && mag.ca * f >= mag.objectif);
+    pro = prorataObjectif(mag && mag.objectif, opts.seuilProrata);
+  }
+  const proTaille = opts.proratiseTaille ? 1 : pro;
+  const tp = opts.tauxPresence == null || opts.proratisePresence ? 1 : Math.max(0, Math.min(1, opts.tauxPresence));
+  const objProrata = nz(s.obj) == null ? null : s.obj * proTaille * tp;
   const caPersoAtteint = objProrata != null && nz(s.ca) != null && objProrata > 0 && s.ca * f >= objProrata;
   const evol = evolCaAudio(mag);
   let criteres;
@@ -65,6 +82,6 @@ export function resultatsPersonne(personne, mag, opts) {
   return {
     caPersoAtteint, caMagasinAtteint, criteres, statsOk: criteres.filter(c => c.ok).length, statsTotal: criteres.length,
     mystere: manager && mag ? nz(mag.mystere) : null, caEncaisseTTC: mag && nz(mag.encaisse) != null ? mag.encaisse * f : null,
-    objectifPerso: nz(s.obj), prorata: pro, objectifProrata: objProrata, caPerso: nz(s.ca) == null ? null : nz(s.ca) * f, objectifMagasin: mag ? nz(mag.objectif) : null, caMagasin: mag && nz(mag.ca) != null ? mag.ca * f : null, projete: f !== 1,
+    objectifPerso: nz(s.obj), prorata: proTaille, prorataPresence: tp, proratiseTaille: !!opts.proratiseTaille, proratisePresence: !!opts.proratisePresence, tauxPresence: opts.tauxPresence == null ? null : opts.tauxPresence, mutation: objMagPondere != null, objectifProrata: objProrata, caPerso: nz(s.ca) == null ? null : nz(s.ca) * f, objectifMagasin: objMagPondere != null ? Math.round(objMagPondere) : (mag ? nz(mag.objectif) : null), caMagasin: caMagPondere != null ? Math.round(caMagPondere) : (mag && nz(mag.ca) != null ? mag.ca * f : null), projete: f !== 1,
   };
 }

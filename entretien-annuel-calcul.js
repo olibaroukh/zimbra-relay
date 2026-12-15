@@ -23,6 +23,39 @@ export const PARAMS = {
   anneeContrat: 2026,
 };
 
+// Réglages modifiables par Olivier (table ea_reglages, écran « Réglages de l'entretien annuel ») : valeurs par défaut.
+export const REGLAGES_DEFAUT = {
+  seuilMoyenne: 275000,       // moyenne minimale des objectifs CA individuels 2027 d'un magasin (€)
+  seuilAbsenceJours: 10,      // à partir de ce nombre de jours d'absence sur l'année, l'augmentation est réduite du taux d'absence
+  // Types d'absence (colonnes du « Rapport agenda validés ») comptés dans le taux d'absence.
+  // Ni congés payés, ni congés sans solde, ni fériés, repos, récupération, journées école (traitées à part), ni événements familiaux.
+  typesAbsence: ['Absence maladie', 'Absence maladie (Alsace Moselle)', 'Absence Accident Travail', 'Absence Accident Travail (Alsace Moselle)',
+    'Absence non payée', 'Congé maternité', 'Congé paternité', 'Congé Parental', 'Chômage Partiel'],
+};
+export const COL_ECOLE = 'Journée école';
+
+// Taux de présence (alternants) et taux d'absence (tous) d'une personne sur l'année, à partir des mois d'agenda importés.
+// mois : [{ mois 'AAAA-MM', calendaires (jours calendaires du mois), jours: { 'nom de colonne': nb de jours } }]
+// Référence = jours calendaires × 5 / 7 (même base que le coefficient ETP de Suivi Stats).
+export function presenceEtAbsences(mois, reglages = REGLAGES_DEFAUT) {
+  const types = new Set((reglages.typesAbsence || []).map(t => norm(t)));
+  let ref = 0, ecole = 0, absences = 0;
+  const vus = new Set();
+  for (const m of mois || []) {
+    if (!m || vus.has(m.mois)) continue; vus.add(m.mois);
+    ref += (Number(m.calendaires) || 0) * 5 / 7;
+    for (const [col, n] of Object.entries(m.jours || {})) {
+      const v = Number(n) || 0; if (v <= 0) continue;
+      if (norm(col) === norm(COL_ECOLE)) ecole += v; else if (types.has(norm(col))) absences += v;
+    }
+  }
+  const seuil = reglages.seuilAbsenceJours == null ? REGLAGES_DEFAUT.seuilAbsenceJours : reglages.seuilAbsenceJours;
+  if (!(ref > 0)) return { moisCouverts: vus.size, ref: 0, joursEcole: 0, joursAbsence: 0, tauxPresence: null, tauxAbsence: null, seuilAbsenceJours: seuil, absenceRetenue: false };
+  const tauxPresence = ecole > 0 ? Math.max(0, Math.min(1, 1 - ecole / ref)) : null;     // null = pas alternant : pas de prorata de l'objectif
+  const tauxAbsence = Math.max(0, Math.min(1, absences / ref));
+  return { moisCouverts: vus.size, ref: r2(ref), joursEcole: r2(ecole), joursAbsence: r2(absences), tauxPresence: tauxPresence == null ? null : Math.round(tauxPresence * 1000) / 1000, tauxAbsence: Math.round(tauxAbsence * 1000) / 1000, seuilAbsenceJours: seuil, absenceRetenue: absences >= seuil && absences > 0 };
+}
+
 const norm = s => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 const r2 = v => Math.round(v * 100) / 100;
 
@@ -50,7 +83,7 @@ export function calculer(personne, res, params = PARAMS) {
     primeExpert: 0, primeManagerCA: 0, primeExcFixe: 0, primeExcPrime: 0, nbObjectifs: null, salaireDejaPlafond: false, primeDejaPlafond: false, alertes,
   };
 
-  if (personne.entree && personne.entree > params.entreeMax) {
+  if (personne.entree && personne.entree > params.entreeMax && !res.forcage) {
     sortie.eligible = false; sortie.motifNonEligible = 'Entré(e) après janvier ' + params.anneeContrat + ' : pas de contrat, pas d\'augmentation';
     return sortie;
   }
@@ -80,6 +113,22 @@ export function calculer(personne, res, params = PARAMS) {
     if (sortie.montant > 0) sortie.expertCas2Bloque = true;
     if (sortie.montant > 0) alertes.push('Salaire expert : seul le cas 1 s\'applique (objectif de CA non atteint : pas d\'augmentation)');
     sortie.montant = 0; sortie.detail = [];
+  }
+
+  // --- Prorata du MONTANT de l'augmentation (15/12) : taux de présence des alternants (journées école) et taux d'absence de tous
+  //     (à partir du seuil de jours d'absence des réglages). L'objectif individuel, lui, n'est proratisé que par la présence (voir criteres). ---
+  {
+    const tp = res.tauxPresence == null ? 1 : Math.max(0, Math.min(1, res.tauxPresence));
+    const ta = res.absenceRetenue && res.tauxAbsence != null ? Math.max(0, Math.min(1, 1 - res.tauxAbsence)) : 1;
+    const coefAug = Math.round(tp * ta * 10000) / 10000;
+    sortie.prorataAugmentation = { presence: tp, absence: ta, coef: coefAug, montantAvant: sortie.montant };
+    if (coefAug < 1 && sortie.montant > 0) {
+      sortie.montant = r2(sortie.montant * coefAug);
+      const morceaux = [];
+      if (tp < 1) morceaux.push('présence ' + Math.round(tp * 100) + ' %');
+      if (ta < 1) morceaux.push('absences : ' + Math.round(ta * 100) + ' %');
+      alertes.push('Montant proratisé (' + morceaux.join(', ') + ') : ' + sortie.prorataAugmentation.montantAvant + ' € → ' + sortie.montant + ' €');
+    }
   }
 
   // --- Répartition 70 % fixe / 30 % prime d'objectif, plafonds (règles d'Olivier, 4/12) ---
@@ -142,6 +191,20 @@ export function calculer(personne, res, params = PARAMS) {
   if (famille === 'manager' && res.caMagasinAtteint) {
     if (res.caEncaisseTTC == null) alertes.push('CA TTC encaissé inconnu : prime annuelle manager (1/1000e) non calculée');
     else sortie.primeManagerCA = r2(res.caEncaisseTTC / 1000);
+  }
+
+  // --- Forçage par Olivier (15/12) : cas imprévu, montants fixés à la main, hors enveloppe de l'AR, sans plafond ni prorata ---
+  if (res.forcage) {
+    const fx = Math.max(0, Number(res.forcage.fixe) || 0), pr = Math.max(0, Number(res.forcage.prime) || 0);
+    sortie.calculeAvantForcage = { montant: sortie.montant, augFixeTpsTravail: sortie.augFixeTpsTravail, augPrime: sortie.augPrime };
+    sortie.forcage = { fixe: r2(fx), prime: r2(pr), motif: res.forcage.motif || '', par: res.forcage.par || '', maj: res.forcage.maj || null };
+    sortie.eligible = true; sortie.motifNonEligible = null;
+    sortie.montant = r2(fx + pr);
+    sortie.augFixeTpsTravail = r2(fx); sortie.augFixe39 = r2(coef > 0 ? fx / coef : fx); sortie.augPrime = r2(pr);
+    if (s39 != null) { sortie.nouveauSalaire39 = r2(s39 + sortie.augFixe39); sortie.nouveauSalaireTpsTravail = personne.salaireTpsTravail == null ? r2(sortie.nouveauSalaire39 * coef) : r2(personne.salaireTpsTravail + sortie.augFixeTpsTravail); }
+    sortie.nouvellePrimeObj = r2(prime0 + pr);
+    sortie.excedentFixe = 0; sortie.excedentPrime = 0; sortie.primeExcFixe = 0; sortie.primeExcPrime = 0; sortie.primeSupplementaire = 0;
+    alertes.push('Montant forcé par Olivier (' + sortie.forcage.fixe + ' € fixe + ' + sortie.forcage.prime + ' € prime)' + (sortie.forcage.motif ? ' : ' + sortie.forcage.motif : ''));
   }
   return sortie;
 }

@@ -3,14 +3,14 @@
 // Accès (4/12/2026) : Olivier (session « ALL ») et les animateurs réseau pour les magasins de leur périmètre ; imports et calcul réseau = Olivier seul. Le manager ne voit jamais un salaire.
 // Données : table D1 ea_salaires (une ligne par matricule, remplacée à chaque import).
 
-import { calculer, POSTE_EXCEL, PARAMS } from './entretien-annuel-calcul.js';
+import { calculer, POSTE_EXCEL, PARAMS, REGLAGES_DEFAUT, presenceEtAbsences } from './entretien-annuel-calcul.js';
 import { resultatsPersonne, CIBLES } from './entretien-annuel-criteres.js';
 
 const PARAMS_ENTREE_MAX = PARAMS.entreeMax;
 const ENVELOPPE_AR = 260; // enveloppe discrétionnaire par animateur réseau (€ brut / mois, tous ses magasins), 4/12/2026
 // Franchises ajoutées au périmètre (animatrice Vanessa : Montgeron, Vitry, Quincy, Fresnes) en plus des succursales
 const FRANCHISES_INCLUSES = ['247001', '247002', '247003', '247004'];
-const SEUIL_MOYENNE = 275000; // moyenne minimale des objectifs CA individuels 2027 (bruts, hors prorata) des collaborateurs d'un magasin
+// Seuil de moyenne des objectifs CA individuels 2027 (bruts, jamais proratisés), seuil d'absence et types d'absence : réglages d'Olivier (lireReglages), valeurs par défaut dans entretien-annuel-calcul.js
 const mat = v => { const s = String(v == null ? '' : v).trim().replace(/\.0+$/, '').replace(/^0+(?=\d)/, ''); return /^\d+$/.test(s) ? s : null; };
 const num = v => { if (v === '' || v == null) return null; const n = Number(String(v).replace(/[\s  ]/g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
 const txt = (v, max = 80) => String(v == null ? '' : v).trim().slice(0, max);
@@ -25,6 +25,40 @@ async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_swot (code TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_objectifs (code TEXT PRIMARY KEY, nb INTEGER NOT NULL, maj_le TEXT)').run();
+  // 15/12/2026 : cases « objectifs déjà proratisés » (par magasin), mutations en cours d'année (par matricule), forçages d'Olivier (par matricule),
+  // jours d'agenda RH par colonne et par mois (taux de présence des alternants, taux d'absence).
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_options_magasin (code TEXT PRIMARY KEY, proratise_taille INTEGER NOT NULL DEFAULT 0, proratise_presence INTEGER NOT NULL DEFAULT 0, maj_le TEXT, maj_par TEXT)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_mutations (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT, maj_par TEXT)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_forcages (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_agenda_jours (mois TEXT NOT NULL, matricule TEXT NOT NULL, calendaires INTEGER NOT NULL, jours_json TEXT NOT NULL, maj_le TEXT, PRIMARY KEY (mois, matricule))').run();
+}
+
+// Réglages d'Olivier (table ea_reglages, clé « reglages ») fusionnés avec les valeurs par défaut
+export async function lireReglages(env) {
+  let sauve = {};
+  try { const x = await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'reglages'").first(); if (x) sauve = JSON.parse(x.valeur) || {}; } catch (e) { }
+  const nb = (v, d, min, max) => { const n = Number(v); return Number.isFinite(n) && n >= min && n <= max ? n : d; };
+  const types = Array.isArray(sauve.typesAbsence) ? [...new Set(sauve.typesAbsence.map(t => txt(t, 80)).filter(Boolean))].slice(0, 60) : REGLAGES_DEFAUT.typesAbsence;
+  return { seuilMoyenne: nb(sauve.seuilMoyenne, REGLAGES_DEFAUT.seuilMoyenne, 0, 5e6), seuilAbsenceJours: nb(sauve.seuilAbsenceJours, REGLAGES_DEFAUT.seuilAbsenceJours, 0, 366), typesAbsence: types };
+}
+
+// Appelé par l'import « Rapport agenda validés » (worker.js) : conserve, pour chaque salarié du réseau et par mois, les jours de chaque colonne
+// d'absence et de « Journée école » (colonnes à 0 ignorées), pour calculer ensuite le taux de présence et le taux d'absence de l'année.
+const COLONNES_IGNOREES = /^(matricule|nom|pr[eé]nom|magasins|type contrat|dur[eé]e total|unnamed|nombre de jours|heures travaill|tr )/i;
+export async function enregistrerAgendaJours(db, mois, joursCalendaires, rows) {
+  await schema(db);
+  const maj = new Date().toISOString(), stmts = [];
+  for (const row of rows || []) {
+    const m = mat(row['Matricule']); if (!m) continue;
+    const jours = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (COLONNES_IGNOREES.test(String(k).trim()) || /p[eé]riodes\s*$/i.test(String(k))) continue;
+      const n = num(v); if (n != null && n > 0 && n <= 366) jours[String(k).trim()] = n;
+    }
+    stmts.push(db.prepare('INSERT INTO ea_agenda_jours (mois, matricule, calendaires, jours_json, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(mois, matricule) DO UPDATE SET calendaires = excluded.calendaires, jours_json = excluded.jours_json, maj_le = excluded.maj_le').bind(mois, m, joursCalendaires, JSON.stringify(jours), maj));
+  }
+  for (let i = 0; i < stmts.length; i += 400) await db.batch(stmts.slice(i, i + 400));
+  return stmts.length;
 }
 
 async function calculReseau(ctx, env) {
@@ -44,13 +78,29 @@ async function calculReseau(ctx, env) {
   // Corrections saisies à la main pendant l'entretien (CA personnel / CA magasin, avec explication) : l'augmentation est recalculée avec elles
   const corr = {};
   ((await env.DB.prepare('SELECT code, matricule, data_json FROM ea_saisies').all()).results || []).forEach(x => { try { const d = JSON.parse(x.data_json); if (d.corrections && Object.keys(d.corrections).length && !d.absent) corr[x.code + '|' + x.matricule] = { c: d.corrections, m: d.motifs || {} }; } catch (e) { } });
+  // 15/12/2026 : réglages, cases « déjà proratisés », mutations, forçages, agenda RH (présence / absences)
+  const regl = await lireReglages(env);
+  const options = {}; ((await env.DB.prepare('SELECT code, proratise_taille, proratise_presence FROM ea_options_magasin').all()).results || []).forEach(x => { options[String(x.code)] = { taille: !!x.proratise_taille, presence: !!x.proratise_presence }; });
+  const mutations = {}; ((await env.DB.prepare('SELECT matricule, data_json FROM ea_mutations').all()).results || []).forEach(x => { try { const d = JSON.parse(x.data_json); if (d && Array.isArray(d.lignes) && d.lignes.length) mutations[x.matricule] = d.lignes; } catch (e) { } });
+  const forcages = {}; ((await env.DB.prepare('SELECT matricule, data_json, maj_le FROM ea_forcages').all()).results || []).forEach(x => { try { forcages[x.matricule] = { ...JSON.parse(x.data_json), maj: x.maj_le }; } catch (e) { } });
+  const agenda = {}, moisAgenda = new Set();
+  ((await env.DB.prepare("SELECT mois, matricule, calendaires, jours_json FROM ea_agenda_jours WHERE mois >= ? AND mois <= ?").bind(String(res.annee || CIBLES.annee) + '-01', String(res.annee || CIBLES.annee) + '-12').all()).results || []).forEach(x => {
+    try { (agenda[x.matricule] = agenda[x.matricule] || []).push({ mois: x.mois, calendaires: x.calendaires, jours: JSON.parse(x.jours_json) }); moisAgenda.add(x.mois); } catch (e) { }
+  });
   const lignes = [], vus = new Set();
   for (const p of Object.values(res.personnes || {})) {
     const s = sal[p.matricule]; vus.add(p.matricule);
     const codes = filtrer ? (p.codes || []).filter(c => succ.has(String(c))) : (p.codes || []);
     if (filtrer && !codes.length) continue; // personne rattachée uniquement à des franchises ou à l'international
     const code = codes[0] || null, mag = code ? (res.magasins || {})[code] : null;
-    const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag, { facteurCA });
+    const cleM = mat(p.matricule), pa = presenceEtAbsences(agenda[cleM] || [], regl), opt = options[code] || {};
+    // Mutation : lignes (magasin, mois) saisies ; le magasin actuel est ajouté avec les mois restants s'il n'y figure pas
+    let mutLignes = mutations[cleM] ? mutations[cleM].map(l => ({ code: String(l.code), mois: Number(l.mois) })) : null, mutOpts = null;
+    if (mutLignes && code && !mutLignes.some(l => l.code === String(code))) mutLignes.push({ code: String(code), mois: Math.max(1, Math.round((12 - mutLignes.reduce((t, l) => t + l.mois, 0)) * 10) / 10) });
+    if (mutLignes) { mutOpts = mutLignes.map(l => ({ mag: (res.magasins || {})[l.code], mois: l.mois })).filter(x => x.mag); if (mutOpts.length < 2) mutOpts = null; }
+    const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag, { facteurCA, proratiseTaille: !!opt.taille, proratisePresence: !!opt.presence, tauxPresence: pa.tauxPresence, mutations: mutOpts });
+    r.tauxAbsence = pa.tauxAbsence; r.absenceRetenue = pa.absenceRetenue;
+    if (forcages[cleM]) r.forcage = forcages[cleM];
     if (code && nbObj[code] != null) r.nbObjectifs = nbObj[code]; // tableau d'Olivier : prioritaire sur le décompte automatique
     const cp = codes.map(c => corr[c + '|' + p.matricule]).find(Boolean), corrige = [];
     if (cp) {
@@ -73,10 +123,10 @@ async function calculReseau(ctx, env) {
     }
     if (!s) c.alertes.push('Absent(e) du tableau de salaires');
     if (codes.length > 1) c.alertes.push('Plusieurs magasins (' + codes.join(', ') + ') : résultats du magasin ' + code);
-    lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj } : null });
+    lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, agenda: pa, mutation: mutLignes, options: opt, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj } : null });
   }
   const sansRh = Object.values(sal).filter(s => !vus.has(s.matricule)).map(s => ({ matricule: s.matricule, nom: s.nom, prenom: s.prenom, magasin: s.magasin }));
-  return { ok: true, succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh };
+  return { ok: true, reglages: regl, moisAgenda: [...moisAgenda].sort(), succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh };
 }
 
 // Tableau des gratifications du contrat (cas 1 / cas 2) avec, pour chaque ligne, le résultat réel et si elle est acquise
@@ -141,10 +191,11 @@ async function moyenneEquipe(env, r, code) {
   });
   const n = valeurs.length, valeur = n ? Math.round(valeurs.reduce((a, b) => a + b, 0) / n) : null;
   const der = await env.DB.prepare('SELECT statut, moyenne, motif, demande_par, maj_le FROM ea_derogations WHERE code = ?').bind(code).first();
-  const sous = valeur != null && valeur < SEUIL_MOYENNE;
+  const seuilMoyenne = (await lireReglages(env)).seuilMoyenne;
+  const sous = valeur != null && valeur < seuilMoyenne;
   // une dérogation accordée vaut pour la moyenne au moment de l'accord : si la moyenne baisse encore, il faut un nouvel accord
   const accordee = !!(der && der.statut === 'accordee' && valeur != null && valeur >= Math.round(Number(der.moyenne) || 0));
-  return { valeur, n, seuil: SEUIL_MOYENNE, sous, ok: !sous || accordee, derogation: der ? { statut: der.statut, moyenne: der.moyenne, motif: der.motif, demandePar: der.demande_par, maj: der.maj_le } : null };
+  return { valeur, n, seuil: seuilMoyenne, sous, ok: !sous || accordee, derogation: der ? { statut: der.statut, moyenne: der.moyenne, motif: der.motif, demandePar: der.demande_par, maj: der.maj_le } : null };
 }
 
 export async function traiterEntretienAnnuel(ctx) {
@@ -159,7 +210,7 @@ export async function traiterEntretienAnnuel(ctx) {
   const estAdmin = ar === 'ALL';
   // Salaires : seuls Olivier et les animateurs réseau nommés ; les sessions « Nom <adresse> » (directeurs pays, franchisés, autres) sont refusées
   if (!estAdmin && /@/.test(String(ar))) return rep({ ok: false, error: 'Réservé aux animateurs réseau.' }, 403);
-  if (['salaires-import', 'objectifs-import', 'objectifs-magasins-import', 'reinitialiser', 'etat', 'calcul', 'derogations', 'derogation-decision', 'signature-olivier'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
+  if (['salaires-import', 'objectifs-import', 'objectifs-magasins-import', 'reinitialiser', 'etat', 'calcul', 'derogations', 'derogation-decision', 'signature-olivier', 'reglages', 'forcage'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
   if (!estAdmin && chemin !== 'rechercher') {
     let codeReq = url.searchParams.get('code');
     if (!codeReq && request.method === 'POST') { const c = await request.clone().json().catch(() => ({})); codeReq = c && c.code; }
@@ -224,7 +275,7 @@ export async function traiterEntretienAnnuel(ctx) {
     if (chemin === 'reinitialiser' && request.method === 'POST') {
       const b = await request.json();
       if (b.confirmation !== 'EFFACER') return rep({ ok: false, error: 'Confirmation manquante' }, 400);
-      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot']) await env.DB.prepare('DELETE FROM ' + t).run();
+      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot', 'ea_options_magasin', 'ea_mutations', 'ea_forcages']) await env.DB.prepare('DELETE FROM ' + t).run();
       return rep({ ok: true });
     }
 
@@ -267,11 +318,15 @@ export async function traiterEntretienAnnuel(ctx) {
           gratifications: (nouveau || l.manuel) ? null : gratifications(String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
           salaireAr: vueManager || !l.salaire ? null : { heures: l.salaire.heures, salaire39: l.salaire.salaire39, primeObj: l.salaire.primeObj, nouveauSalaire39: c.nouveauSalaire39, nouvellePrimeObj: c.nouvellePrimeObj, plafond: c.plafond, salaireDejaPlafond: !!c.salaireDejaPlafond, primeDejaPlafond: !!c.primeDejaPlafond, alertes: c.alertes || [] },
           ajoute: !!l.ajoute, manuel: !!l.manuel,
+          // 15/12/2026 : prorata de l'augmentation (présence des alternants, absences), mutation, forçage (détail réservé à Olivier)
+          prorata: l.manuel || !l.agenda ? null : { tauxPresence: l.agenda.tauxPresence, joursEcole: l.agenda.joursEcole, joursAbsence: l.agenda.joursAbsence, tauxAbsence: l.agenda.tauxAbsence, absenceRetenue: l.agenda.absenceRetenue, seuilAbsenceJours: l.agenda.seuilAbsenceJours, moisCouverts: l.agenda.moisCouverts, coefAugmentation: c.prorataAugmentation ? c.prorataAugmentation.coef : null, montantAvant: c.prorataAugmentation ? c.prorataAugmentation.montantAvant : null },
+          mutation: l.mutation || null,
+          forcage: c.forcage ? (estAdmin ? { ...c.forcage, calculeAvant: c.calculeAvantForcage || null } : { actif: true }) : null,
           enveloppeMarges: vueManager ? null : margesEnveloppe(l),
           saisie: saisies[l.matricule] || null,
         };
       });
-      return rep({ ok: true, code, mois: r.mois, projection: r.projection, equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, swot: await (async () => { const x = await env.DB.prepare('SELECT data_json, maj_le FROM ea_swot WHERE code = ?').bind(code).first(); let d = {}; try { d = x ? JSON.parse(x.data_json) : {}; } catch (e) { } return { s: d.s || '', w: d.w || '', o: d.o || '', t: d.t || '', rx: d.rx || '', rs: d.rs || '', rt: d.rt || '', ri: d.ri || '', envois: d.envois || {}, maj: x ? x.maj_le : null }; })(), moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null,
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, options: ((await env.DB.prepare('SELECT proratise_taille, proratise_presence FROM ea_options_magasin WHERE code = ?').bind(code).first()) || {}), equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, swot: await (async () => { const x = await env.DB.prepare('SELECT data_json, maj_le FROM ea_swot WHERE code = ?').bind(code).first(); let d = {}; try { d = x ? JSON.parse(x.data_json) : {}; } catch (e) { } return { s: d.s || '', w: d.w || '', o: d.o || '', t: d.t || '', rx: d.rx || '', rs: d.rs || '', rt: d.rt || '', ri: d.ri || '', envois: d.envois || {}, maj: x ? x.maj_le : null }; })(), moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null,
         // Magasins de Vanessa (franchises) : l'AR signe à la fois pour elle et à la place d'Olivier sur les contrats manager
         signeParAr: FRANCHISES_INCLUSES.includes(String(code).trim()) });
     }
@@ -417,7 +472,7 @@ export async function traiterEntretienAnnuel(ctx) {
       const manquants = (await membres(env, r, code)).filter(l => { const s = saisies[l.matricule]; return !(s && (s.absent || s.objectif2027 != null)); }).map(l => ((l.prenom || '') + ' ' + (l.nom || '')).trim());
       if (manquants.length) return rep({ ok: false, error: 'Objectif 2027 (ou case Absent) manquant pour : ' + manquants.join(', ') }, 409);
       const moy = await moyenneEquipe(env, r, code);
-      if (!moy.ok) return rep({ ok: false, moyenneBasse: true, moyenne: moy.valeur, seuil: SEUIL_MOYENNE, error: 'La moyenne des objectifs individuels (' + moy.valeur + ' €) est inférieure à ' + SEUIL_MOYENNE + ' €. Seul Olivier peut accepter une moyenne plus basse : envoie-lui une demande de dérogation.' }, 409);
+      if (!moy.ok) return rep({ ok: false, moyenneBasse: true, moyenne: moy.valeur, seuil: moy.seuil, error: 'La moyenne des objectifs individuels (' + moy.valeur + ' €) est inférieure à ' + moy.seuil + ' €. Seul Olivier peut accepter une moyenne plus basse : envoie-lui une demande de dérogation.' }, 409);
       await env.DB.prepare('INSERT INTO ea_validations (code, signature_ar, maj_le) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET signature_ar = excluded.signature_ar, maj_le = excluded.maj_le').bind(code, sig, new Date().toISOString()).run();
       return rep({ ok: true });
     }
@@ -439,7 +494,7 @@ export async function traiterEntretienAnnuel(ctx) {
     if (chemin === 'derogations' && request.method === 'GET') {
       const mags = ctx.magasins ? await ctx.magasins() : [];
       const lignes = ((await env.DB.prepare("SELECT code, statut, moyenne, motif, demande_par, maj_le FROM ea_derogations WHERE statut = 'demandee' ORDER BY maj_le").all()).results || []).map(x => ({ code: x.code, libelle: (mags.find(m => String(m.code) === String(x.code)) || {}).libelle || '', moyenne: x.moyenne, motif: x.motif, demandePar: x.demande_par, maj: x.maj_le }));
-      return rep({ ok: true, seuil: SEUIL_MOYENNE, demandes: lignes });
+      return rep({ ok: true, seuil: (await lireReglages(env)).seuilMoyenne, demandes: lignes });
     }
     if (chemin === 'derogation-decision' && request.method === 'POST') {
       const b = await request.json(), code = txt(b.code, 20);
@@ -489,6 +544,83 @@ export async function traiterEntretienAnnuel(ctx) {
       const statut = data.absent ? 'absent' : (data.signatures.collab && data.signatures.manager ? 'signe' : 'brouillon');
       await env.DB.prepare('INSERT INTO ea_saisies (code, matricule, data_json, statut, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code, matricule) DO UPDATE SET data_json = excluded.data_json, statut = excluded.statut, maj_le = excluded.maj_le').bind(code, m, JSON.stringify(data), statut, maj).run();
       return rep({ ok: true, maj, statut });
+    }
+
+
+    // ---------- 15/12/2026 ----------
+    // Réglages (Olivier seul) : seuil de moyenne des objectifs 2027, seuil de jours d'absence, types d'absence retenus ; couverture de l'agenda RH
+    if (chemin === 'reglages' && request.method === 'GET') {
+      const mois = ((await env.DB.prepare('SELECT mois, COUNT(*) AS nb FROM ea_agenda_jours GROUP BY mois ORDER BY mois').all()).results || []).map(x => ({ mois: x.mois, nb: x.nb }));
+      const annee = CIBLES.annee, couverts = new Set(mois.map(x => x.mois));
+      const manquants = []; for (let m = 1; m <= 12; m++) { const k = annee + '-' + String(m).padStart(2, '0'); if (!couverts.has(k)) manquants.push(k); }
+      return rep({ ok: true, reglages: await lireReglages(env), defaut: REGLAGES_DEFAUT, agenda: { annee, mois, manquants } });
+    }
+    if (chemin === 'reglages' && request.method === 'POST') {
+      const b = await request.json(), r = b.reglages || b;
+      const seuilMoyenne = num(r.seuilMoyenne), seuilAbsenceJours = num(r.seuilAbsenceJours);
+      if (seuilMoyenne == null || seuilMoyenne < 0 || seuilMoyenne > 5e6) return rep({ ok: false, error: 'Seuil de moyenne invalide' }, 400);
+      if (seuilAbsenceJours == null || seuilAbsenceJours < 0 || seuilAbsenceJours > 366) return rep({ ok: false, error: 'Seuil d\'absence invalide (en jours)' }, 400);
+      const typesAbsence = Array.isArray(r.typesAbsence) ? [...new Set(r.typesAbsence.map(t => txt(t, 80)).filter(Boolean))].slice(0, 60) : null;
+      if (!typesAbsence) return rep({ ok: false, error: 'Liste des types d\'absence manquante' }, 400);
+      await env.DB.prepare("INSERT INTO ea_reglages (cle, valeur, maj_le) VALUES ('reglages', ?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur, maj_le = excluded.maj_le").bind(JSON.stringify({ seuilMoyenne, seuilAbsenceJours, typesAbsence }), new Date().toISOString()).run();
+      return rep({ ok: true, reglages: await lireReglages(env) });
+    }
+
+    // Cases « objectifs déjà proratisés » d'un magasin (taille du magasin / temps de présence des alternants) : ouvertes à toute personne du périmètre.
+    // Elles ne jouent que sur le test d'atteinte de l'objectif individuel 2026 (augmentation), jamais sur les objectifs 2027.
+    if (chemin === 'options-magasin' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20);
+      if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
+      await env.DB.prepare('INSERT INTO ea_options_magasin (code, proratise_taille, proratise_presence, maj_le, maj_par) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET proratise_taille = excluded.proratise_taille, proratise_presence = excluded.proratise_presence, maj_le = excluded.maj_le, maj_par = excluded.maj_par').bind(code, b.proratiseTaille ? 1 : 0, b.proratisePresence ? 1 : 0, new Date().toISOString(), txt(ar, 80)).run();
+      return rep({ ok: true, proratiseTaille: !!b.proratiseTaille, proratisePresence: !!b.proratisePresence });
+    }
+
+    // Mutation en cours d'année : magasins successifs et nombre de mois dans chacun (2026 : saisie à la main ; ensuite : historique RH). Liste vide = case décochée.
+    if (chemin === 'mutation' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20), m = mat(b.matricule);
+      if (!code || !m) return rep({ ok: false, error: 'Code magasin ou matricule manquant' }, 400);
+      let mags = []; try { mags = await ctx.magasins(); } catch (e) { }
+      const connus = new Set(mags.map(x => String(x.code)));
+      const lignes = [];
+      for (const l of (Array.isArray(b.lignes) ? b.lignes : []).slice(0, 8)) {
+        const c = txt(l && l.code, 20).replace(/^0+(?=\d)/, ''), n = num(l && l.mois);
+        if (!c || n == null) continue;
+        if (!(n > 0 && n <= 12)) return rep({ ok: false, error: 'Durée du passage invalide (entre 0,5 et 12 mois)' }, 400);
+        if (connus.size && !connus.has(c)) return rep({ ok: false, error: 'Magasin inconnu : ' + c }, 400);
+        lignes.push({ code: c, mois: Math.round(n * 2) / 2 });
+      }
+      if (lignes.reduce((t, l) => t + l.mois, 0) > 12.0001) return rep({ ok: false, error: 'Le total des mois dépasse 12' }, 400);
+      if (!lignes.length) await env.DB.prepare('DELETE FROM ea_mutations WHERE matricule = ?').bind(m).run();
+      else await env.DB.prepare('INSERT INTO ea_mutations (matricule, data_json, maj_le, maj_par) VALUES (?, ?, ?, ?) ON CONFLICT(matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le, maj_par = excluded.maj_par').bind(m, JSON.stringify({ lignes }), new Date().toISOString(), txt(ar, 80)).run();
+      return rep({ ok: true, lignes });
+    }
+
+    // Forçage de l'augmentation (Olivier seul) : montants fixés à la main, hors enveloppe de l'AR, sans plafond ni prorata. Motif obligatoire.
+    if (chemin === 'forcage' && request.method === 'POST') {
+      const b = await request.json(), m = mat(b.matricule);
+      if (!m) return rep({ ok: false, error: 'Matricule manquant' }, 400);
+      if (b.supprimer === true) { await env.DB.prepare('DELETE FROM ea_forcages WHERE matricule = ?').bind(m).run(); return rep({ ok: true, supprime: true }); }
+      const fixe = num(b.fixe), prime = num(b.prime), motif = txt(b.motif, 600);
+      if (fixe == null && prime == null) return rep({ ok: false, error: 'Indique un montant (fixe et / ou prime)' }, 400);
+      if ((fixe || 0) < 0 || (prime || 0) < 0 || (fixe || 0) > 2000 || (prime || 0) > 2000) return rep({ ok: false, error: 'Montants hors limites (0 à 2 000 € par mois)' }, 400);
+      if (!motif) return rep({ ok: false, error: 'Le motif est obligatoire' }, 400);
+      await env.DB.prepare('INSERT INTO ea_forcages (matricule, data_json, maj_le) VALUES (?, ?, ?) ON CONFLICT(matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le').bind(m, JSON.stringify({ fixe: Math.round((fixe || 0) * 100) / 100, prime: Math.round((prime || 0) * 100) / 100, motif, par: 'Olivier' }), new Date().toISOString()).run();
+      return rep({ ok: true });
+    }
+
+    // Cas particulier non prévu par les règles : le manager ou l'AR l'explique, Olivier reçoit un mail et peut ensuite forcer le montant
+    if (chemin === 'cas-particulier' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20), m = mat(b.matricule), texte = txt(b.texte, 1500);
+      if (!code || !m) return rep({ ok: false, error: 'Code magasin ou matricule manquant' }, 400);
+      if (!texte) return rep({ ok: false, error: 'Explique le cas en quelques mots' }, 400);
+      if (!ctx.envoyerMailSimple || !ctx.emailOlivier) return rep({ ok: false, error: 'Envoi de mail indisponible' }, 503);
+      let mags = []; try { mags = await ctx.magasins(); } catch (e) { }
+      const mag = mags.find(x => String(x.code) === code) || {};
+      const esc = v => String(v == null ? '' : v).replace(/[<>&]/g, '');
+      const nom = txt(b.nom, 80) || ('matricule ' + m);
+      const corps = '<p>Un cas particulier non prévu par les règles a été signalé pour l\'entretien annuel.</p><ul><li><b>Magasin :</b> ' + esc(mag.libelle || code) + '</li><li><b>Personne :</b> ' + esc(nom) + ' (matricule ' + esc(m) + ')</li><li><b>Signalé par :</b> ' + esc(ar) + '</li></ul><p><b>Explication :</b><br>' + esc(texte).replace(/\n/g, '<br>') + '</p><p>Tu peux forcer le montant de l\'augmentation depuis la fiche de la personne dans Suivi managers (réservé à toi).</p>';
+      await ctx.envoyerMailSimple({ to: ctx.emailOlivier, subject: 'Entretien annuel — cas particulier : ' + nom + ' — ' + (mag.libelle || code), bodyHtml: corps });
+      return rep({ ok: true });
     }
 
     return rep({ ok: false, error: 'Route inconnue' }, 404);
