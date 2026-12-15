@@ -127,7 +127,8 @@ export function calculer(personne, res, params = PARAMS) {
       const morceaux = [];
       if (tp < 1) morceaux.push('présence ' + Math.round(tp * 100) + ' %');
       if (ta < 1) morceaux.push('absences : ' + Math.round(ta * 100) + ' %');
-      alertes.push('Montant proratisé (' + morceaux.join(', ') + ') : ' + sortie.prorataAugmentation.montantAvant + ' € → ' + sortie.montant + ' €');
+      alertes.push('Montant proratisé (' + morceaux.join(', ') + '), base 39 h : ' + sortie.prorataAugmentation.montantAvant + ' € → ' + sortie.montant + ' €');
+      sortie.prorataAugmentation.alerte = true;
     }
   }
 
@@ -191,6 +192,11 @@ export function calculer(personne, res, params = PARAMS) {
   if (famille === 'manager' && res.caMagasinAtteint) {
     if (res.caEncaisseTTC == null) alertes.push('CA TTC encaissé inconnu : prime annuelle manager (1/1000e) non calculée');
     else sortie.primeManagerCA = r2(res.caEncaisseTTC / 1000);
+  }
+
+  // Montant réellement versé quand le temps de travail est inférieur à 39 h : le fixe est ramené aux heures, la prime non
+  if (sortie.prorataAugmentation && sortie.prorataAugmentation.alerte && coef < 1 && !res.forcage) {
+    alertes.push('Versé au temps de travail réel (' + Math.round(personne.heures * 10) / 10 + ' h) : fixe ' + sortie.augFixeTpsTravail + ' € + prime ' + sortie.augPrime + ' € = ' + r2(sortie.augFixeTpsTravail + sortie.augPrime) + ' €');
   }
 
   // --- Forçage par Olivier (15/12) : cas imprévu, montants fixés à la main, hors enveloppe de l'AR, sans plafond ni prorata ---
