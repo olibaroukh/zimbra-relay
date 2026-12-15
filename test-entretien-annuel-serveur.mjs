@@ -98,3 +98,11 @@ await appel('options-magasin', 'Ar1', { code: '1086', proratiseTaille: true }); 
 r = await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' }); assert.equal(r.ok, true);
 assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM ea_forcages').get().n, 0); assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM ea_options_magasin').get().n, 0);
 console.log('Serveur entretien annuel : OK');
+
+// Export : objectif 2027 saisi, statut et validation joints à chaque ligne du calcul
+{
+  await appel('saisie', 'ALL', { code: '1086', matricule: '300', parAr: true, objectif2027: 250000 });
+  const x = await appel('calcul', 'ALL'); const l = x.lignes.find(y => y.matricule === '300');
+  assert.equal(l.saisieExport.objectif2027, 250000); assert.equal(l.saisieExport.statut, 'brouillon'); assert.equal(l.saisieExport.valide, false);
+  console.log('Export objectifs OK');
+}
