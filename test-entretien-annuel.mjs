@@ -125,7 +125,7 @@ if (i > 0) {
   const { resultatsPersonne } = await import('./entretien-annuel-criteres.js');
   const optb = { poste: 'Opticien/Vendeur', entree: '2020-01-01', heures: 39, salaire39: 2500, salaireTpsTravail: 2500, primeObj: 100 };
   // Taux de présence : 9 jours d'école sur un mois de 30 jours calendaires (référence 21,43 j) → 58 %
-  let pa = presenceEtAbsences([{ mois: '2026-11', calendaires: 30, jours: { 'Journée école': 9 } }]);
+  let pa = presenceEtAbsences([{ mois: '2026-11', calendaires: 30, jours: { 'Journée école': 9 } }], { ...REGLAGES_DEFAUT, seuilEcoleJours: 0 });
   assert.equal(pa.moisCouverts, 1); ok(pa.tauxPresence, 0.58); assert.equal(pa.absenceRetenue, false);
   // Pas d'école : pas de prorata d'objectif
   pa = presenceEtAbsences([{ mois: '2026-11', calendaires: 30, jours: { 'Congés payes': 5 } }]); assert.equal(pa.tauxPresence, null); ok(pa.joursAbsence, 0);
@@ -171,4 +171,14 @@ if (i > 0) {
   for (const lib of ['Monteur', 'MONTEUR VENDEUR', 'Monteur en optique']) assert.equal(plafondDe(lib), 3200);
   assert.equal(plafondDe('Opticien/Vendeur'), 3200); assert.equal(plafondDe('Poste inconnu'), null);
   console.log('Monteur OK');
+}
+
+// Seuil de journées école : 4 jours = formation ponctuelle (pas alternant) ; 66 jours = alternant
+{
+  const { presenceEtAbsences, REGLAGES_DEFAUT } = await import('./entretien-annuel-calcul.js');
+  const mois = j => Array.from({ length: 11 }, (_, i) => ({ mois: '2026-' + String(i + 1).padStart(2, '0'), calendaires: 30, jours: { 'Journée école': j } }));
+  assert.equal(presenceEtAbsences(mois(4 / 11), REGLAGES_DEFAUT).tauxPresence, null);
+  assert.ok(presenceEtAbsences(mois(6), REGLAGES_DEFAUT).tauxPresence < 1);
+  assert.ok(presenceEtAbsences(mois(4 / 11), { ...REGLAGES_DEFAUT, seuilEcoleJours: 0 }).tauxPresence < 1);
+  console.log('Seuil école OK');
 }

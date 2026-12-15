@@ -39,7 +39,7 @@ export async function lireReglages(env) {
   try { const x = await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'reglages'").first(); if (x) sauve = JSON.parse(x.valeur) || {}; } catch (e) { }
   const nb = (v, d, min, max) => { const n = Number(v); return Number.isFinite(n) && n >= min && n <= max ? n : d; };
   const types = Array.isArray(sauve.typesAbsence) ? [...new Set(sauve.typesAbsence.map(t => txt(t, 80)).filter(Boolean))].slice(0, 60) : REGLAGES_DEFAUT.typesAbsence;
-  return { seuilMoyenne: nb(sauve.seuilMoyenne, REGLAGES_DEFAUT.seuilMoyenne, 0, 5e6), seuilAbsenceJours: nb(sauve.seuilAbsenceJours, REGLAGES_DEFAUT.seuilAbsenceJours, 0, 366), typesAbsence: types };
+  return { seuilMoyenne: nb(sauve.seuilMoyenne, REGLAGES_DEFAUT.seuilMoyenne, 0, 5e6), seuilAbsenceJours: nb(sauve.seuilAbsenceJours, REGLAGES_DEFAUT.seuilAbsenceJours, 0, 366), seuilEcoleJours: nb(sauve.seuilEcoleJours, REGLAGES_DEFAUT.seuilEcoleJours, 0, 366), typesAbsence: types };
 }
 
 // Appelé par l'import « Rapport agenda validés » (worker.js) : conserve, pour chaque salarié du réseau et par mois, les jours de chaque colonne
@@ -560,12 +560,13 @@ export async function traiterEntretienAnnuel(ctx) {
     }
     if (chemin === 'reglages' && request.method === 'POST') {
       const b = await request.json(), r = b.reglages || b;
-      const seuilMoyenne = num(r.seuilMoyenne), seuilAbsenceJours = num(r.seuilAbsenceJours);
+      const seuilMoyenne = num(r.seuilMoyenne), seuilAbsenceJours = num(r.seuilAbsenceJours), seuilEcoleJours = r.seuilEcoleJours == null || r.seuilEcoleJours === '' ? REGLAGES_DEFAUT.seuilEcoleJours : num(r.seuilEcoleJours);
       if (seuilMoyenne == null || seuilMoyenne < 0 || seuilMoyenne > 5e6) return rep({ ok: false, error: 'Seuil de moyenne invalide' }, 400);
       if (seuilAbsenceJours == null || seuilAbsenceJours < 0 || seuilAbsenceJours > 366) return rep({ ok: false, error: 'Seuil d\'absence invalide (en jours)' }, 400);
+      if (seuilEcoleJours == null || seuilEcoleJours < 0 || seuilEcoleJours > 366) return rep({ ok: false, error: 'Seuil de journées école invalide' }, 400);
       const typesAbsence = Array.isArray(r.typesAbsence) ? [...new Set(r.typesAbsence.map(t => txt(t, 80)).filter(Boolean))].slice(0, 60) : null;
       if (!typesAbsence) return rep({ ok: false, error: 'Liste des types d\'absence manquante' }, 400);
-      await env.DB.prepare("INSERT INTO ea_reglages (cle, valeur, maj_le) VALUES ('reglages', ?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur, maj_le = excluded.maj_le").bind(JSON.stringify({ seuilMoyenne, seuilAbsenceJours, typesAbsence }), new Date().toISOString()).run();
+      await env.DB.prepare("INSERT INTO ea_reglages (cle, valeur, maj_le) VALUES ('reglages', ?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur, maj_le = excluded.maj_le").bind(JSON.stringify({ seuilMoyenne, seuilAbsenceJours, seuilEcoleJours, typesAbsence }), new Date().toISOString()).run();
       return rep({ ok: true, reglages: await lireReglages(env) });
     }
 
