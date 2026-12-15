@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { traiterObjectifs2027 } from './objectifs-2027.js';
-import { traiterEntretienAnnuel } from './entretien-annuel.js';
+import { traiterEntretienAnnuel, enregistrerAgendaJours } from './entretien-annuel.js';
 // Relais Zimbra pour bilan-passage + repartition_stocks.html — Olivier Baroukh / Optical Center
 // Ce Worker retransmet les appels SOAP et l'upload de pièce jointe vers Zimbra
 // à côté serveur, pour contourner le blocage CORS du navigateur.
@@ -5489,6 +5489,7 @@ if (url.pathname.startsWith('/entretien-annuel/')) {
 return await traiterEntretienAnnuel({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession, storeSecret: STORE_SECRET,
   autoriseMagasin: async (ar, code) => { if (ar === 'ALL') return true; if (emailIdent(ar)) await chargerPerimetreIdent(ar); const c = String(code).replace(/^0+(?=\d)/, ''); return voitMagasin((await getMagasinsServerSide()).find(x => x.code === c), ar); },
   envoyerMail: o => zimbraSendMailWithAttachment(env, o),
+  envoyerMailSimple: o => zimbraSendMail(env, o), emailOlivier: OLIVIER_EMAIL,
   envoyerEcran: (code, pdfB64, nom) => iddEnvoyer(env, 'game-rules', code, pdfB64, nom) });
 }
 
@@ -7694,6 +7695,7 @@ if (url.pathname === '/rh-import/agenda') {
     const now = new Date().toISOString();
     const stmts = [];
     let nbSalaries = 0, nbLongueDuree = 0, nbHorsReseau = 0, nbImportes = 0;
+    const lignesReseauEa = []; // 15/12/2026 : jours par colonne conservés pour l'entretien annuel (présence des alternants, absences)
 
     for (const row of rows) {
       const matricule = String(row['Matricule'] ?? '').trim();
@@ -7701,6 +7703,7 @@ if (url.pathname === '/rh-import/agenda') {
       nbSalaries++;
       if (!matriculesReseau.has(matKey(matricule))) { nbHorsReseau++; continue; }
       nbImportes++;
+      lignesReseauEa.push(row);
 
       const joursGroupeA = rhSommeColonnes(row, RH_GROUPE_A_COLS);
       const joursGroupeB = rhSommeColonnes(row, RH_GROUPE_B_COLS);
@@ -7748,6 +7751,10 @@ if (url.pathname === '/rh-import/agenda') {
       await env.DB.batch(stmts.slice(i, i + 400));
     }
 
+    // 15/12/2026 : jours d'agenda par colonne et par mois pour l'entretien annuel. Jamais bloquant.
+    let eaAgenda = null;
+    try { eaAgenda = await enregistrerAgendaJours(env.DB, mois, joursCalendaires, lignesReseauEa); } catch (e) { console.error('Agenda entretien annuel :', e); eaAgenda = { erreur: String(e && e.message || e) }; }
+
     // 06/11/2026 : effectif réel en équivalent temps plein pour Suivi Stats (règle validée par Olivier).
     // Coefficient par salarié = 1 − (journées école + repos temps partiel + temps partiel thérapeutique)
     // ÷ (jours du mois × 5/7), borné à [0 ; 1]. Seul le coefficient est transmis (jamais le motif),
@@ -7761,7 +7768,7 @@ if (url.pathname === '/rh-import/agenda') {
     }
     try { await rhEcrireEtp(env, mois, rhCoefficientsEtp(rows, joursCalendaires)); } catch (e) { console.error('ETP score santé :', e); }
 
-    return new Response(JSON.stringify({ ok: true, mois, nbSalaries, nbLongueDuree, nbHorsReseau, nbImportes, suiviStats }), {
+    return new Response(JSON.stringify({ ok: true, mois, nbSalaries, nbLongueDuree, nbHorsReseau, nbImportes, suiviStats, entretienAnnuel: eaAgenda }), {
       status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders },
     });
   } catch (e) {

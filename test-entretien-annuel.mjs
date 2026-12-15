@@ -118,3 +118,49 @@ if (i > 0) {
   assert.equal(c.montant, 0); assert.equal(c.expertCas2Bloque, true);
   console.log('Expert cas 2 OK');
 }
+
+// ---------- 15/12 : prorata présence / absences, forçage, cases « déjà proratisés », mutations ----------
+{
+  const { presenceEtAbsences, REGLAGES_DEFAUT } = await import('./entretien-annuel-calcul.js');
+  const { resultatsPersonne } = await import('./entretien-annuel-criteres.js');
+  const optb = { poste: 'Opticien/Vendeur', entree: '2020-01-01', heures: 39, salaire39: 2500, salaireTpsTravail: 2500, primeObj: 100 };
+  // Taux de présence : 9 jours d'école sur un mois de 30 jours calendaires (référence 21,43 j) → 58 %
+  let pa = presenceEtAbsences([{ mois: '2026-11', calendaires: 30, jours: { 'Journée école': 9 } }]);
+  assert.equal(pa.moisCouverts, 1); ok(pa.tauxPresence, 0.58); assert.equal(pa.absenceRetenue, false);
+  // Pas d'école : pas de prorata d'objectif
+  pa = presenceEtAbsences([{ mois: '2026-11', calendaires: 30, jours: { 'Congés payes': 5 } }]); assert.equal(pa.tauxPresence, null); ok(pa.joursAbsence, 0);
+  // Absences : 9 jours (sous le seuil de 10) : pas de réduction ; 10 jours : réduction
+  pa = presenceEtAbsences([{ mois: '2026-10', calendaires: 31, jours: { 'Absence maladie': 4 } }, { mois: '2026-11', calendaires: 30, jours: { 'Absence maladie': 5, 'Congés payes': 12, 'Férié': 1 } }]);
+  ok(pa.joursAbsence, 9); assert.equal(pa.absenceRetenue, false);
+  pa = presenceEtAbsences([{ mois: '2026-10', calendaires: 31, jours: { 'Absence maladie': 5 } }, { mois: '2026-11', calendaires: 30, jours: { 'Absence maladie': 5 } }]);
+  ok(pa.joursAbsence, 10); assert.equal(pa.absenceRetenue, true);
+  // Seuil modifiable
+  pa = presenceEtAbsences([{ mois: '2026-11', calendaires: 30, jours: { 'Absence maladie': 5 } }], { ...REGLAGES_DEFAUT, seuilAbsenceJours: 3 }); assert.equal(pa.absenceRetenue, true);
+  // Montant proratisé : 150 € × taux de présence 0,5 = 75 €
+  let c = calculer(optb, { caPersoAtteint: true, tauxPresence: 0.5 }); ok(c.montant, 75); ok(c.augFixe39, 52.5); ok(c.augPrime, 22.5);
+  // Absence : 100 jours sur ~260 de référence : coefficient 1 − taux
+  c = calculer(optb, { caPersoAtteint: true, tauxAbsence: 0.2, absenceRetenue: true }); ok(c.montant, 120);
+  c = calculer(optb, { caPersoAtteint: true, tauxAbsence: 0.2, absenceRetenue: false }); ok(c.montant, 150);
+  // Les deux se cumulent
+  c = calculer(optb, { caPersoAtteint: true, tauxPresence: 0.5, tauxAbsence: 0.2, absenceRetenue: true }); ok(c.montant, 60);
+  // Forçage : montants fixés, hors plafond, motif conservé ; éligible même entré après janvier
+  c = calculer({ ...optb, entree: '2026-03-02' }, { caPersoAtteint: false, forcage: { fixe: 80, prime: 20, motif: 'cas particulier', par: 'Olivier' } });
+  ok(c.montant, 100); ok(c.augFixeTpsTravail, 80); ok(c.augPrime, 20); ok(c.nouveauSalaire39, 2580); ok(c.nouvellePrimeObj, 120); assert.equal(c.eligible, true); assert.ok(c.forcage && c.forcage.motif === 'cas particulier');
+  c = calculer({ ...optb, salaire39: 3190, primeObj: 300 }, { caPersoAtteint: true, forcage: { fixe: 50, prime: 0 } }); ok(c.primeSupplementaire, 0); ok(c.nouveauSalaire39, 3240); // hors plafond
+  // Objectif : prorata de taille (magasin à 500 k€) × présence (0,5) = 25 % ; chaque prorata neutralisable
+  const st = { obj: 200000, ca: 51000 }, mg = { objectif: 500000, ca: 500000 };
+  let rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: st }, mg, { tauxPresence: 0.5 });
+  ok(rp.objectifProrata, 50000); assert.equal(rp.caPersoAtteint, true);
+  rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 200000, ca: 49000 } }, mg, { tauxPresence: 0.5 }); assert.equal(rp.caPersoAtteint, false);
+  rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: st }, mg, { tauxPresence: 0.5, proratiseTaille: true }); ok(rp.objectifProrata, 100000); assert.equal(rp.caPersoAtteint, false);
+  rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: st }, mg, { tauxPresence: 0.5, proratisePresence: true }); ok(rp.objectifProrata, 100000);
+  rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: st }, mg, { tauxPresence: 0.5, proratiseTaille: true, proratisePresence: true }); ok(rp.objectifProrata, 200000);
+  rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: st }, mg); ok(rp.objectifProrata, 100000); // sans option : comme avant
+  // Mutation : 3 mois dans un magasin à 1 M€ (CA 800 k€), 9 mois dans un magasin à 500 k€ (CA 600 k€) → CA pondéré 650 k€ vs objectif pondéré 625 k€ : atteint
+  rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 100000, ca: 80000 } }, mg, { mutations: [{ mag: { objectif: 1000000, ca: 800000 }, mois: 3 }, { mag: { objectif: 500000, ca: 600000 }, mois: 9 }] });
+  ok(rp.caMagasin, 650000); ok(rp.objectifMagasin, 625000); assert.equal(rp.caMagasinAtteint, true); assert.equal(rp.mutation, true);
+  ok(rp.prorata, 0.625); ok(rp.objectifProrata, 62500); // prorata de taille pondéré : 3/12 × 1 + 9/12 × 0,5 = 0,625
+  rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 100000, ca: 80000 } }, mg, { mutations: [{ mag: { objectif: 1000000, ca: 600000 }, mois: 6 }, { mag: { objectif: 500000, ca: 400000 }, mois: 6 }] });
+  assert.equal(rp.caMagasinAtteint, false); // 500 k€ pondérés < 750 k€
+  console.log('Nouveautés du 15/12 OK');
+}

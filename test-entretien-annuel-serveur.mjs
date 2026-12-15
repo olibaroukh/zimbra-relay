@@ -1,0 +1,100 @@
+// Test des routes /entretien-annuel/* avec une base SQLite en mémoire : node --experimental-sqlite test-entretien-annuel-serveur.mjs
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { traiterEntretienAnnuel, enregistrerAgendaJours } from './entretien-annuel.js';
+
+const raw = new DatabaseSync(':memory:');
+class Stmt { constructor(sql) { this.sql = sql; this.a = []; } bind(...a) { this.a = a; return this; }
+  async run() { raw.prepare(this.sql).run(...this.a); return {}; }
+  async all() { return { results: raw.prepare(this.sql).all(...this.a).map(x => ({ ...x })) }; }
+  async first() { const x = raw.prepare(this.sql).get(...this.a); return x ? { ...x } : null; } }
+const DB = { prepare: sql => new Stmt(sql), batch: async st => { for (const s of st) await s.run(); return []; } };
+const env = { DB };
+
+const mails = [];
+const personnes = {
+  100: { matricule: '100', nom: 'ALTERNANT', prenom: 'Léa', poste: 'Opticien/Vendeur', entree: '2024-09-01', codes: ['1086'], stats: { obj: 200000, ca: 95000 } },
+  200: { matricule: '200', nom: 'ABSENT', prenom: 'Max', poste: 'Opticien/Vendeur', entree: '2019-01-01', codes: ['1086'], stats: { obj: 200000, ca: 230000 } },
+  300: { matricule: '300', nom: 'NORMAL', prenom: 'Zoé', poste: 'Opticien/Vendeur', entree: '2019-01-01', codes: ['1086'], stats: { obj: 200000, ca: 230000 } },
+  400: { matricule: '400', nom: 'MUTE', prenom: 'Tom', poste: 'Opticien/Vendeur', entree: '2019-01-01', codes: ['1086'], stats: { obj: 100000, ca: 80000 } },
+};
+const magasins = { 1086: { objectif: 500000, ca: 460000 }, 1000: { objectif: 1000000, ca: 1100000 } };
+const ctx0 = {
+  env, corsHeaders: {}, storeSecret: 'S', magasins: async () => [{ code: '1086', libelle: 'NANTES - LA BEAUJOIRE', type: 'Succursale', animateur: 'Ar1' }, { code: '1000', libelle: 'AUTRE', type: 'Succursale', animateur: 'Ar1' }],
+  suivi: { resultatsAnnuels: async () => ({ mois: '2026-12', annee: 2026, magasins, personnes }) },
+  verifierAr: async s => s, autoriseMagasin: async (ar, code) => ar === 'Ar1' && ['1086', '1000'].includes(String(code)),
+  envoyerMailSimple: async o => { mails.push(o); }, emailOlivier: 'olivier@example.org',
+};
+const appel = async (chemin, session, corps, methode) => {
+  const url = new URL('https://x/entretien-annuel/' + chemin);
+  const m = methode || (corps ? 'POST' : 'GET');
+  const request = new Request(url, { method: m, headers: { 'X-Store-Token': 'S', 'X-AR-Session': session, 'Content-Type': 'application/json' }, body: corps ? JSON.stringify(corps) : undefined });
+  const r = await traiterEntretienAnnuel({ ...ctx0, request, url });
+  return { status: r.status, ...(await r.json()) };
+};
+const ok = (a, b) => assert.ok(Math.abs(a - b) < 0.011, a + ' ≠ ' + b);
+
+// Salaires (Olivier)
+let r = await appel('salaires-import', 'ALL', { lignes: ['100', '200', '300', '400'].map(m => ({ matricule: m, nom: 'N' + m, prenom: 'P', magasin: 'NANTES', poste: 'OPT', heures: 39, salaire39: 2500, salaireTps: 2500, primeObj: 100 })) });
+assert.equal(r.ok, true);
+
+// Agenda RH : 11 mois ; alternante 9 j d'école / mois ; Max 12 j de maladie + 20 j de congés payés ; Zoé 3 j de maladie ; Tom rien
+const lignesMois = mois => [
+  { Matricule: '0000000100', 'Journée école': 9 }, { Matricule: '0000000200', 'Absence maladie': mois === '2026-03' ? 12 : 0, 'Congés payes': 2 },
+  { Matricule: '0000000300', 'Absence maladie': mois === '2026-03' ? 3 : 0 }, { Matricule: '0000000400' },
+];
+for (let m = 1; m <= 11; m++) { const mois = '2026-' + String(m).padStart(2, '0'); await enregistrerAgendaJours(DB, mois, 30, lignesMois(mois)); }
+
+r = await appel('calcul', 'ALL'); assert.equal(r.ok, true);
+const L = m => r.lignes.find(l => l.matricule === m);
+// alternante : présence 1 − 99/(330×5/7=235,7) = 0,58 ; objectif 200000 × 0,5 (magasin 500 k€) × 0,58 = 58000 ; CA projeté 95000 × 12/12 → atteint
+ok(L('100').agenda.tauxPresence, 0.58); ok(L('100').resultats.objectifProrata, 58000); assert.equal(L('100').resultats.caPersoAtteint, true); ok(L('100').calcul.montant, 150 * 0.58);
+// Max : 12 jours d'absence (≥ 10) → réduction ; congés payés non comptés ; pas alternant
+assert.equal(L('200').agenda.absenceRetenue, true); ok(L('200').agenda.joursAbsence, 12); assert.equal(L('200').agenda.tauxPresence, null); assert.ok(L('200').calcul.montant < 150 && L('200').calcul.montant > 100);
+// Zoé : 3 jours seulement → aucune réduction
+assert.equal(L('300').agenda.absenceRetenue, false); ok(L('300').calcul.montant, 150);
+assert.deepEqual(r.moisAgenda.length, 11); assert.equal(r.reglages.seuilAbsenceJours, 10);
+
+// Réglages : seuil d'absence relevé à 20 jours → Max n'est plus réduit ; réservé à Olivier
+r = await appel('reglages', 'Ar1'); assert.equal(r.status, 403);
+r = await appel('reglages', 'ALL'); assert.equal(r.ok, true); assert.deepEqual(r.agenda.manquants, ['2026-12']); assert.ok(r.reglages.typesAbsence.includes('Absence maladie'));
+r = await appel('reglages', 'ALL', { reglages: { seuilMoyenne: 270000, seuilAbsenceJours: 20, typesAbsence: ['Absence maladie'] } }); assert.equal(r.ok, true);
+r = await appel('calcul', 'ALL'); ok(r.lignes.find(l => l.matricule === '200').calcul.montant, 150); assert.equal(r.reglages.seuilMoyenne, 270000);
+r = await appel('reglages', 'ALL', { reglages: { seuilMoyenne: 275000, seuilAbsenceJours: 10, typesAbsence: ['Absence maladie'] } }); assert.equal(r.ok, true);
+r = await appel('reglages', 'ALL', { reglages: { seuilMoyenne: -1, seuilAbsenceJours: 10, typesAbsence: [] } }); assert.equal(r.status, 400);
+
+// Cases « déjà proratisés » (toute personne du périmètre) : taille puis présence
+r = await appel('options-magasin', 'Ar1', { code: '1086', proratiseTaille: true, proratisePresence: false }); assert.equal(r.ok, true);
+r = await appel('calcul', 'ALL'); ok(r.lignes.find(l => l.matricule === '100').resultats.objectifProrata, 200000 * 0.58); assert.equal(r.lignes.find(l => l.matricule === '100').resultats.caPersoAtteint, false);
+r = await appel('options-magasin', 'Ar1', { code: '1086', proratiseTaille: true, proratisePresence: true }); r = await appel('calcul', 'ALL'); ok(r.lignes.find(l => l.matricule === '100').resultats.objectifProrata, 200000);
+r = await appel('options-magasin', 'Ar1', { code: '9999', proratiseTaille: true }); assert.equal(r.status, 403); // hors périmètre
+await appel('options-magasin', 'Ar1', { code: '1086', proratiseTaille: false, proratisePresence: false });
+
+// Mutation : Tom 4 mois à 1000 (CA 1,1 M€ / obj 1 M€), 8 mois à 1086 (la ligne du magasin actuel peut être omise → complétée)
+r = await appel('mutation', 'Ar1', { code: '1086', matricule: '400', lignes: [{ code: '1000', mois: 4 }] }); assert.equal(r.ok, true);
+r = await appel('calcul', 'ALL'); let t = r.lignes.find(l => l.matricule === '400');
+assert.equal(t.resultats.mutation, true); ok(t.resultats.objectifMagasin, Math.round(4 / 12 * 1000000 + 8 / 12 * 500000)); ok(t.resultats.caMagasin, Math.round(4 / 12 * 1100000 + 8 / 12 * 460000));
+r = await appel('mutation', 'Ar1', { code: '1086', matricule: '400', lignes: [{ code: '1000', mois: 13 }] }); assert.equal(r.status, 400);
+r = await appel('mutation', 'Ar1', { code: '1086', matricule: '400', lignes: [{ code: '7777', mois: 3 }] }); assert.equal(r.status, 400);
+r = await appel('mutation', 'Ar1', { code: '1086', matricule: '400', lignes: [] }); r = await appel('calcul', 'ALL'); assert.equal(r.lignes.find(l => l.matricule === '400').resultats.mutation, false);
+
+// Forçage : Olivier seul, motif obligatoire, hors enveloppe
+r = await appel('forcage', 'Ar1', { matricule: '300', fixe: 50, motif: 'x' }); assert.equal(r.status, 403);
+r = await appel('forcage', 'ALL', { matricule: '300', fixe: 50, prime: 10 }); assert.equal(r.status, 400);
+r = await appel('forcage', 'ALL', { matricule: '300', fixe: 50, prime: 10, motif: 'Cas non prévu' }); assert.equal(r.ok, true);
+r = await appel('calcul', 'ALL'); t = r.lignes.find(l => l.matricule === '300'); ok(t.calcul.montant, 60); assert.equal(t.calcul.forcage.motif, 'Cas non prévu'); ok(t.calcul.calculeAvantForcage.montant, 150);
+r = await appel('equipe?code=1086&vue=manager', 'Ar1'); assert.equal(r.ok, true);
+const e300 = r.equipe.find(x => x.matricule === '300'); assert.deepEqual(e300.forcage, { actif: true }); ok(e300.augmentation.montant, 60);
+assert.ok(r.equipe.find(x => x.matricule === '100').prorata.tauxPresence > 0.5); assert.deepEqual(r.options, { proratise_taille: 0, proratise_presence: 0 });
+r = await appel('forcage', 'ALL', { matricule: '300', supprimer: true }); r = await appel('calcul', 'ALL'); ok(r.lignes.find(l => l.matricule === '300').calcul.montant, 150);
+
+// Cas particulier : mail à Olivier
+r = await appel('cas-particulier', 'Ar1', { code: '1086', matricule: '300', nom: 'Zoé NORMAL', texte: 'Changement de poste en juin' }); assert.equal(r.ok, true);
+assert.equal(mails.length, 1); assert.equal(mails[0].to, 'olivier@example.org'); assert.ok(/Changement de poste/.test(mails[0].bodyHtml));
+r = await appel('cas-particulier', 'Ar1', { code: '1086', matricule: '300', texte: '' }); assert.equal(r.status, 400);
+
+// Remise à zéro des tests : efface aussi cases, mutations, forçages
+await appel('options-magasin', 'Ar1', { code: '1086', proratiseTaille: true }); await appel('forcage', 'ALL', { matricule: '300', fixe: 5, motif: 'm' });
+r = await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' }); assert.equal(r.ok, true);
+assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM ea_forcages').get().n, 0); assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM ea_options_magasin').get().n, 0);
+console.log('Serveur entretien annuel : OK');
