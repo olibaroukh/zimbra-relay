@@ -199,19 +199,41 @@ async function moyenneEquipe(env, r, code) {
 }
 
 export async function traiterEntretienAnnuel(ctx) {
-  const { request, env, url } = ctx;
+  let { request } = ctx; const { env, url } = ctx;
   const chemin = url.pathname.replace(/^\/entretien-annuel\//, '');
   const rep = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...ctx.corsHeaders } });
   if (!env.DB) return rep({ ok: false, error: 'Base D1 non liée au Worker' }, 500);
   // Accès : Olivier (session « ALL ») et les animateurs réseau, limités aux magasins de leur périmètre ; le manager n'a pas d'accès direct
   let ar = null;
   if (request.headers.get('X-Store-Token') === ctx.storeSecret) { try { ar = await ctx.verifierAr(request.headers.get('X-AR-Session')); } catch (e) { } }
+  // 15/12/2026 : accès du MANAGER d'un magasin par le poste enregistré (code PIN du magasin, en-tête X-Magasin-Session), sans compte Zimbra.
+  // Strictement limité à SON magasin, à la vue « manager » (jamais de salaire ni d'enveloppe) et à quelques routes ; jamais les droits de l'AR.
+  let codeManager = null;
+  if (!ar && request.headers.get('X-Store-Token') === ctx.storeSecret && ctx.verifierMagasin) { try { codeManager = await ctx.verifierMagasin(request.headers.get('X-Magasin-Session')); } catch (e) { } }
+  if (codeManager) {
+    if (!['equipe', 'saisie', 'swot', 'options-magasin', 'mutation', 'cas-particulier'].includes(chemin)) return rep({ ok: false, error: 'Non autorisé pour un manager.' }, 403);
+    const meme = c => String(c == null ? '' : c).trim().replace(/^0+(?=\d)/, '') === String(codeManager).trim().replace(/^0+(?=\d)/, '');
+    if (request.method === 'GET') {
+      if (!meme(url.searchParams.get('code'))) return rep({ ok: false, error: 'Magasin hors de votre périmètre.' }, 403);
+      url.searchParams.set('vue', 'manager');
+    } else {
+      const c = await request.clone().json().catch(() => ({}));
+      if (!c || !meme(c.code)) return rep({ ok: false, error: 'Magasin hors de votre périmètre.' }, 403);
+      c.parAr = false; // le manager n'a jamais les droits de l'AR (équipe validée = verrouillée pour lui)
+      if (c.matricule != null && chemin !== 'swot' && chemin !== 'options-magasin') { // seulement une personne de SON équipe
+        const rr = await calculReseau(ctx, env);
+        if (rr.erreur || !(await membres(env, rr, String(c.code).trim())).some(l => String(l.matricule) === String(c.matricule))) return rep({ ok: false, error: 'Personne hors de votre équipe.' }, 403);
+      }
+      request = new Request(request.url, { method: request.method, headers: request.headers, body: JSON.stringify(c) });
+    }
+    ar = 'MANAGER:' + codeManager;
+  }
   if (!ar) return rep({ ok: false, error: 'Connexion animateur réseau requise.' }, 401);
-  const estAdmin = ar === 'ALL';
+  const estAdmin = ar === 'ALL', estManager = !!codeManager;
   // Salaires : seuls Olivier et les animateurs réseau nommés ; les sessions « Nom <adresse> » (directeurs pays, franchisés, autres) sont refusées
   if (!estAdmin && /@/.test(String(ar))) return rep({ ok: false, error: 'Réservé aux animateurs réseau.' }, 403);
   if (['salaires-import', 'objectifs-import', 'objectifs-magasins-import', 'reinitialiser', 'etat', 'calcul', 'derogations', 'derogation-decision', 'signature-olivier', 'reglages', 'forcage'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
-  if (!estAdmin && chemin !== 'rechercher') {
+  if (!estAdmin && !estManager && chemin !== 'rechercher') {
     let codeReq = url.searchParams.get('code');
     if (!codeReq && request.method === 'POST') { const c = await request.clone().json().catch(() => ({})); codeReq = c && c.code; }
     if (!codeReq || !(ctx.autoriseMagasin && await ctx.autoriseMagasin(ar, String(codeReq).trim()))) return rep({ ok: false, error: 'Magasin hors de votre périmètre.' }, 403);

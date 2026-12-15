@@ -5490,6 +5490,7 @@ return await traiterEntretienAnnuel({ request, env, url, corsHeaders, magasins: 
   autoriseMagasin: async (ar, code) => { if (ar === 'ALL') return true; if (emailIdent(ar)) await chargerPerimetreIdent(ar); const c = String(code).replace(/^0+(?=\d)/, ''); return voitMagasin((await getMagasinsServerSide()).find(x => x.code === c), ar); },
   envoyerMail: o => zimbraSendMailWithAttachment(env, o),
   envoyerMailSimple: o => zimbraSendMail(env, o), emailOlivier: OLIVIER_EMAIL,
+  verifierMagasin: t => verifyMagasinSession(env, t),
   envoyerEcran: (code, pdfB64, nom) => iddEnvoyer(env, 'game-rules', code, pdfB64, nom) });
 }
 

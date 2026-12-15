@@ -106,3 +106,25 @@ console.log('Serveur entretien annuel : OK');
   assert.equal(l.saisieExport.objectif2027, 250000); assert.equal(l.saisieExport.statut, 'brouillon'); assert.equal(l.saisieExport.valide, false);
   console.log('Export objectifs OK');
 }
+
+// Accès du manager par le poste magasin (X-Magasin-Session) : son magasin seulement, vue manager, jamais de salaire ni de droits d'AR
+{
+  const ctxM = { ...ctx0, verifierAr: async () => null, verifierMagasin: async t => t === 'TOK1086' ? '1086' : null };
+  const appelM = async (chemin, corps, methode, tok = 'TOK1086') => {
+    const url = new URL('https://x/entretien-annuel/' + chemin); const m = methode || (corps ? 'POST' : 'GET');
+    const request = new Request(url, { method: m, headers: { 'X-Store-Token': 'S', 'X-Magasin-Session': tok, 'Content-Type': 'application/json' }, body: corps ? JSON.stringify(corps) : undefined });
+    const r = await traiterEntretienAnnuel({ ...ctxM, request, url }); return { status: r.status, ...(await r.json()) };
+  };
+  let x = await appelM('equipe?code=1086&vue=ar'); assert.equal(x.status, 200); assert.equal(x.vue, 'manager'); assert.ok(x.equipe.every(l => l.salaireAr === null)); assert.equal(x.enveloppe, null);
+  assert.ok(!x.equipe.some(l => String(l.poste).toLowerCase().includes('manager')));
+  assert.equal((await appelM('equipe?code=1000')).status, 403);              // autre magasin
+  assert.equal((await appelM('equipe?code=1086', null, 'GET', 'FAUX')).status, 401);   // mauvais jeton
+  assert.equal((await appelM('calcul')).status, 403); assert.equal((await appelM('reglages')).status, 403); assert.equal((await appelM('forcage', { code: '1086', matricule: '300', fixe: 10, prime: 0, motif: 'x' })).status, 403);
+  assert.equal((await appelM('valider', { code: '1086' })).status, 403); assert.equal((await appelM('enveloppe', { code: '1086', matricule: '300', fixe: 1, prime: 1 })).status, 403);
+  x = await appelM('saisie', { code: '1086', matricule: '300', objectif2027: 260000, parAr: true }); assert.equal(x.status, 200);
+  assert.equal((await appelM('saisie', { code: '1000', matricule: '300', objectif2027: 1 })).status, 403);        // autre magasin
+  assert.equal((await appelM('mutation', { code: '1086', matricule: '999999', lignes: [] })).status, 403);       // personne d'un autre magasin
+  x = await appelM('cas-particulier', { code: '1086', matricule: '300', nom: 'Zoé NORMAL', texte: 'cas de test' }); assert.equal(x.status, 200);
+  x = await appelM('options-magasin', { code: '1086', proratiseTaille: false, proratisePresence: false }); assert.equal(x.status, 200);
+  console.log('Accès manager OK');
+}
