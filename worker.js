@@ -7388,6 +7388,15 @@ if (!env.DB) return jsonError('Base D1 non liée au Worker', 500, corsHeaders);
 try {
 const s = await request.json();
 if (!s.magasin) return jsonError('Champ magasin requis', 400, corsHeaders);
+// 15/12 : refus d'un envoi PEDLV sans code magasin ET sous le nom générique
+// "Optical Center" (valeur de repli du client quand le fichier Positionnement ne
+// contient aucun magasin, ex. version par collaborateur). Un tel envoi ne peut être
+// rattaché à aucun magasin et écrasait l'historique hebdomadaire commun. Les envois
+// sans code mais avec un vrai nom restent acceptés (rattachement par nom + alias).
+if (!s.codeMagasin && String(s.magasin).trim().toLowerCase() === 'optical center') {
+console.warn('store-stats refusé : magasin non identifié (nom générique, pas de code)');
+return jsonError('Envoi refusé : magasin non identifié. Chargez le Positionnement mensuel du magasin dans PEDLV.', 422, corsHeaders);
+}
 // Statuts PEDLV recalculés avec la grille réseau (voir OBJECTIFS_RESEAU_PEDLV).
 s.indicateurs = normaliserIndicateursPedlv(s.indicateurs || {});
 await ensureRetentionColumns(env);
