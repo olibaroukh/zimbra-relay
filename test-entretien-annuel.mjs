@@ -59,7 +59,7 @@ ok(r.augFixe39, 105); ok(r.augFixeTpsTravail, 86.15);
 r = calculer({ ...opt, entree: '2026-03-02' }, { caPersoAtteint: true });
 assert.equal(r.eligible, false); ok(r.montant, 0);
 // Poste sans plafond : alerte, aucun plafond appliqué
-r = calculer({ ...opt, poste: 'Monteur' }, { caPersoAtteint: true });
+r = calculer({ ...opt, poste: 'Poste inconnu' }, { caPersoAtteint: true });
 assert.ok(r.alertes.some(a => /plafond/.test(a))); ok(r.nouveauSalaire39, 2605);
 
 // Critères : seuil de performance = TC (%) × panier ; pack confort = % × panier pack confort
@@ -163,4 +163,12 @@ if (i > 0) {
   rp = resultatsPersonne({ poste: 'Opticien/Vendeur', stats: { obj: 100000, ca: 80000 } }, mg, { mutations: [{ mag: { objectif: 1000000, ca: 600000 }, mois: 6 }, { mag: { objectif: 500000, ca: 400000 }, mois: 6 }] });
   assert.equal(rp.caMagasinAtteint, false); // 500 k€ pondérés < 750 k€
   console.log('Nouveautés du 15/12 OK');
+}
+
+// Monteur : même plafond de salaire expert qu'un opticien/vendeur
+{
+  const { plafondDe } = await import('./entretien-annuel-calcul.js');
+  for (const lib of ['Monteur', 'MONTEUR VENDEUR', 'Monteur en optique']) assert.equal(plafondDe(lib), 3200);
+  assert.equal(plafondDe('Opticien/Vendeur'), 3200); assert.equal(plafondDe('Poste inconnu'), null);
+  console.log('Monteur OK');
 }

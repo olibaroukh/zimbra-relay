@@ -61,12 +61,14 @@ const r2 = v => Math.round(v * 100) / 100;
 
 // Libellés du tableau Excel (colonne « OPTICIEN /AUDIO ») → libellé de l'export RH
 export const POSTE_EXCEL = {
-  'OPT': 'opticien/vendeur', 'AUDIO': 'audioprothesiste', 'TECH AUDIO': 'technicien audio',
+  'OPT': 'opticien/vendeur', 'MONTEUR': 'opticien/vendeur', 'AUDIO': 'audioprothesiste', 'TECH AUDIO': 'technicien audio',
   'MANAGER': 'manager', 'MANAGER CHÂTEAU': 'manager',
 };
 
 export function familleDe(poste) { return norm(poste) === 'manager' ? 'manager' : 'collab'; }
-export function plafondDe(poste, params = PARAMS) { const p = params.plafonds[norm(poste)]; return p == null ? null : p; }
+// Un monteur (quel que soit le libellé RH : « Monteur », « Monteur vendeur »…) a le même salaire expert qu'un opticien/vendeur (règle d'Olivier, 15/12)
+export const estMonteur = poste => norm(poste).includes('monteur');
+export function plafondDe(poste, params = PARAMS) { const p = params.plafonds[estMonteur(poste) ? 'opticien/vendeur' : norm(poste)]; return p == null ? null : p; }
 
 // personne : { poste, entree 'AAAA-MM-JJ', heures (durée de travail), salaire39 (salaire équivalent 39 h, hors prime),
 //              primeObj (prime d'objectif actuelle), salaireTpsTravail (salaire actuel au temps de travail) }
