@@ -140,3 +140,24 @@ console.log('Serveur entretien annuel : OK');
   assert.equal(z.salaireAr.cumulPrimes, 1234.5); assert.equal(z.salaireAr.joursAbsenceRh, 7);
   console.log('Import cumul primes / absences OK');
 }
+
+// Janvier 2027 : changement de poste (contrat) et changement de magasin
+{
+  let e = await appel('equipe?code=1086&vue=ar', 'ALL'); let z = e.equipe.find(x => x.matricule === '300');
+  const posteAvant = z.poste, mgrAvant = z.manager2027;
+  await appel('mouvement', 'ALL', { code: '1086', matricule: '300', contrat2027: 'manager' });
+  e = await appel('equipe?code=1086&vue=ar', 'ALL'); z = e.equipe.find(x => x.matricule === '300');
+  assert.equal(z.manager2027, true); assert.equal(z.mouvement.contrat2027, 'manager'); assert.equal(z.poste, posteAvant);
+  e = await appel('equipe?code=1086&vue=manager', 'ALL'); assert.ok(!e.equipe.some(x => x.matricule === '300'));          // un futur manager se traite avec l'AR
+  await appel('mouvement', 'ALL', { code: '1086', matricule: '300', contrat2027: '' });
+  e = await appel('equipe?code=1086&vue=ar', 'ALL'); z = e.equipe.find(x => x.matricule === '300'); assert.equal(z.manager2027, mgrAvant); assert.equal(z.mouvement, null);
+  // changement de magasin
+  let x = await appel('mouvement', 'ALL', { code: '1086', matricule: '300', nouveauCode: '1000' }); assert.equal(x.ok, true);
+  e = await appel('equipe?code=1086&vue=ar', 'ALL'); assert.ok(!e.equipe.some(y => y.matricule === '300'));
+  e = await appel('equipe?code=1000&vue=ar', 'ALL'); z = e.equipe.find(y => y.matricule === '300'); assert.ok(z, 'arrivée dans le nouveau magasin'); assert.equal(z.arriveDe, '1086');
+  assert.equal((await appel('mouvement', 'ALL', { code: '1000', matricule: '300', nouveauCode: '9999' })).ok, false);        // magasin inconnu
+  x = await appel('mouvement', 'ALL', { code: '1000', matricule: '300', nouveauCode: '' }); assert.equal(x.ok, true);        // annulation depuis le nouveau magasin
+  e = await appel('equipe?code=1086&vue=ar', 'ALL'); assert.ok(e.equipe.some(y => y.matricule === '300'));
+  e = await appel('equipe?code=1000&vue=ar', 'ALL'); assert.ok(!e.equipe.some(y => y.matricule === '300'));
+  console.log('Mouvements janvier 2027 OK');
+}
