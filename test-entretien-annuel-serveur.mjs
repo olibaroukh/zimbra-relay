@@ -126,5 +126,9 @@ console.log('Serveur entretien annuel : OK');
   assert.equal((await appelM('mutation', { code: '1086', matricule: '999999', lignes: [] })).status, 403);       // personne d'un autre magasin
   x = await appelM('cas-particulier', { code: '1086', matricule: '300', nom: 'Zoé NORMAL', texte: 'cas de test' }); assert.equal(x.status, 200);
   x = await appelM('options-magasin', { code: '1086', proratiseTaille: false, proratisePresence: false }); assert.equal(x.status, 200);
+  // session AR périmée + poste enregistré sur le même navigateur : 401 (reconnexion), pas « manager »
+  const urlP = new URL('https://x/entretien-annuel/salaires-import');
+  const rp = await traiterEntretienAnnuel({ ...ctxM, url: urlP, request: new Request(urlP, { method: 'POST', headers: { 'X-Store-Token': 'S', 'X-AR-Session': 'PERIMEE', 'X-Magasin-Session': 'TOK1086', 'Content-Type': 'application/json' }, body: '{}' }) });
+  assert.equal(rp.status, 401);
   console.log('Accès manager OK');
 }
