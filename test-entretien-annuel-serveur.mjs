@@ -130,6 +130,7 @@ console.log('Serveur entretien annuel : OK');
   const urlP = new URL('https://x/entretien-annuel/salaires-import');
   const rp = await traiterEntretienAnnuel({ ...ctxM, url: urlP, request: new Request(urlP, { method: 'POST', headers: { 'X-Store-Token': 'S', 'X-AR-Session': 'PERIMEE', 'X-Magasin-Session': 'TOK1086', 'Content-Type': 'application/json' }, body: '{}' }) });
   assert.equal(rp.status, 401);
+  assert.equal((await appelM('mouvement', { code: '1086', matricule: '300', contrat2027: 'manager' })).status, 403);   // changements de janvier 2027 : AR / Olivier seulement
   console.log('Accès manager OK');
 }
 

@@ -227,7 +227,7 @@ export async function traiterEntretienAnnuel(ctx) {
   // Une session AR présentée mais périmée donne 401 (l'appli redemande la connexion Zimbra) : elle ne doit jamais retomber en « manager » parce qu'un poste magasin est aussi enregistré sur le même navigateur
   if (!ar && !request.headers.get('X-AR-Session') && request.headers.get('X-Store-Token') === ctx.storeSecret && ctx.verifierMagasin) { try { codeManager = await ctx.verifierMagasin(request.headers.get('X-Magasin-Session')); } catch (e) { } }
   if (codeManager) {
-    if (!['equipe', 'saisie', 'swot', 'options-magasin', 'mutation', 'cas-particulier', 'mouvement'].includes(chemin)) return rep({ ok: false, error: 'Non autorisé pour un manager.' }, 403);
+    if (!['equipe', 'saisie', 'swot', 'options-magasin', 'mutation', 'cas-particulier'].includes(chemin)) return rep({ ok: false, error: 'Non autorisé pour un manager.' }, 403);
     const meme = c => String(c == null ? '' : c).trim().replace(/^0+(?=\d)/, '') === String(codeManager).trim().replace(/^0+(?=\d)/, '');
     if (request.method === 'GET') {
       if (!meme(url.searchParams.get('code'))) return rep({ ok: false, error: 'Magasin hors de votre périmètre.' }, 403);
@@ -381,6 +381,7 @@ export async function traiterEntretienAnnuel(ctx) {
       const r = await calculReseau(ctx, env); if (r.erreur) return rep({ ok: false, error: r.erreur }, 500);
       const l = (await membres(env, r, code)).find(x => String(x.matricule) === m);
       if (!l) return rep({ ok: false, error: 'Personne hors de cette équipe' }, 404);
+      if (estManager) return rep({ ok: false, error: 'Réservé à l\'animateur réseau et à Olivier' }, 403);
       if (estManager && await env.DB.prepare('SELECT 1 AS x FROM ea_validations WHERE code = ?').bind(code).first()) return rep({ ok: false, error: 'Équipe déjà validée : seul l\'animateur réseau peut modifier' }, 409);
       const contrat = b.contrat2027 === 'manager' || b.contrat2027 === 'collaborateur' ? b.contrat2027 : null;
       let nouveauCode = txt(b.nouveauCode, 20).replace(/^0+(?=\d)/, '') || null;
