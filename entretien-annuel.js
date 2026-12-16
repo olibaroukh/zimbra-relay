@@ -209,7 +209,8 @@ export async function traiterEntretienAnnuel(ctx) {
   // 15/12/2026 : accès du MANAGER d'un magasin par le poste enregistré (code PIN du magasin, en-tête X-Magasin-Session), sans compte Zimbra.
   // Strictement limité à SON magasin, à la vue « manager » (jamais de salaire ni d'enveloppe) et à quelques routes ; jamais les droits de l'AR.
   let codeManager = null;
-  if (!ar && request.headers.get('X-Store-Token') === ctx.storeSecret && ctx.verifierMagasin) { try { codeManager = await ctx.verifierMagasin(request.headers.get('X-Magasin-Session')); } catch (e) { } }
+  // Une session AR présentée mais périmée donne 401 (l'appli redemande la connexion Zimbra) : elle ne doit jamais retomber en « manager » parce qu'un poste magasin est aussi enregistré sur le même navigateur
+  if (!ar && !request.headers.get('X-AR-Session') && request.headers.get('X-Store-Token') === ctx.storeSecret && ctx.verifierMagasin) { try { codeManager = await ctx.verifierMagasin(request.headers.get('X-Magasin-Session')); } catch (e) { } }
   if (codeManager) {
     if (!['equipe', 'saisie', 'swot', 'options-magasin', 'mutation', 'cas-particulier'].includes(chemin)) return rep({ ok: false, error: 'Non autorisé pour un manager.' }, 403);
     const meme = c => String(c == null ? '' : c).trim().replace(/^0+(?=\d)/, '') === String(codeManager).trim().replace(/^0+(?=\d)/, '');
