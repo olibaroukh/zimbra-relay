@@ -81,7 +81,7 @@ async function calculReseau(ctx, env) {
   ((await env.DB.prepare('SELECT code, matricule, data_json FROM ea_saisies').all()).results || []).forEach(x => { try { const d = JSON.parse(x.data_json); if (d.corrections && Object.keys(d.corrections).length && !d.absent) corr[x.code + '|' + x.matricule] = { c: d.corrections, m: d.motifs || {} }; } catch (e) { } });
   // 15/12/2026 : réglages, cases « déjà proratisés », mutations, forçages, agenda RH (présence / absences)
   const regl = await lireReglages(env);
-  const options = {}; ((await env.DB.prepare('SELECT code, proratise_taille, proratise_presence FROM ea_options_magasin').all()).results || []).forEach(x => { options[String(x.code)] = { taille: !!x.proratise_taille, presence: !!x.proratise_presence }; });
+  const options = {}; ((await env.DB.prepare('SELECT code, proratise_taille, proratise_presence FROM ea_options_magasin').all()).results || []).forEach(x => { options[String(x.code).trim().replace(/^0+(?=\d)/, '')] = { taille: !!x.proratise_taille, presence: !!x.proratise_presence }; });
   const mutations = {}; ((await env.DB.prepare('SELECT matricule, data_json FROM ea_mutations').all()).results || []).forEach(x => { try { const d = JSON.parse(x.data_json); if (d && Array.isArray(d.lignes) && d.lignes.length) mutations[x.matricule] = d.lignes; } catch (e) { } });
   const forcages = {}; ((await env.DB.prepare('SELECT matricule, data_json, maj_le FROM ea_forcages').all()).results || []).forEach(x => { try { forcages[x.matricule] = { ...JSON.parse(x.data_json), maj: x.maj_le }; } catch (e) { } });
   const agenda = {}, moisAgenda = new Set();
@@ -94,7 +94,7 @@ async function calculReseau(ctx, env) {
     const codes = filtrer ? (p.codes || []).filter(c => succ.has(String(c))) : (p.codes || []);
     if (filtrer && !codes.length) continue; // personne rattachée uniquement à des franchises ou à l'international
     const code = codes[0] || null, mag = code ? (res.magasins || {})[code] : null;
-    const cleM = mat(p.matricule), pa = presenceEtAbsences(agenda[cleM] || [], regl), opt = options[code] || {};
+    const cleM = mat(p.matricule), pa = presenceEtAbsences(agenda[cleM] || [], regl), opt = options[String(code == null ? '' : code).trim().replace(/^0+(?=\d)/, '')] || {};
     // Mutation : lignes (magasin, mois) saisies ; le magasin actuel est ajouté avec les mois restants s'il n'y figure pas
     let mutLignes = mutations[cleM] ? mutations[cleM].map(l => ({ code: String(l.code), mois: Number(l.mois) })) : null, mutOpts = null;
     if (mutLignes && code && !mutLignes.some(l => l.code === String(code))) mutLignes.push({ code: String(code), mois: Math.max(1, Math.round((12 - mutLignes.reduce((t, l) => t + l.mois, 0)) * 10) / 10) });
