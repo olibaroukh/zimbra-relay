@@ -133,7 +133,7 @@ async function calculReseau(ctx, env) {
 // Tableau des gratifications du contrat (cas 1 / cas 2) avec, pour chaque ligne, le résultat réel et si elle est acquise
 function gratifications(manager, r, casRetenu) {
   const P = manager ? PARAMS.manager : PARAMS.collab;
-  const caPerso = { id: 'caPerso', libelle: 'Chiffre d\'affaires annuel individuel totalement réalisé', reel: r.caPerso, objectif: r.objectifProrata != null ? r.objectifProrata : r.objectifPerso, objectifBrut: r.objectifPerso, unite: '€', ok: !!r.caPersoAtteint };
+  const caPerso = { id: 'caPerso', libelle: 'Chiffre d\'affaires annuel individuel totalement réalisé', reel: r.caPerso, objectif: r.objectifProrata != null ? r.objectifProrata : r.objectifPerso, objectifBrut: r.objectifPerso, prorataTaille: r.proratiseTaille ? 1 : (r.prorata == null ? 1 : r.prorata), tailleDeja: !!r.proratiseTaille, prorataPresence: r.prorataPresence == null ? 1 : r.prorataPresence, presenceDeja: !!r.proratisePresence, tauxPresence: r.tauxPresence == null ? null : r.tauxPresence, unite: '€', ok: !!r.caPersoAtteint };
   const caMag = { id: 'caMagasin', libelle: 'Chiffre d\'affaires annuel du magasin totalement réalisé', reel: r.caMagasin, objectif: r.objectifMagasin, unite: '€', ok: !!r.caMagasinAtteint };
   const stats = { id: 'stats', libelle: P.statsRequis + ' des ' + P.statsTotal + ' critères de stat ' + (manager ? 'du magasin' : 'individuelles') + ' totalement réalisés', reel: r.statsOk, objectif: P.statsRequis, sur: P.statsTotal, unite: 'critères', ok: (r.statsOk || 0) >= P.statsRequis, criteres: r.criteres };
   if (manager) {
