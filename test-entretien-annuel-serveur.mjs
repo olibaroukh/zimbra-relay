@@ -132,3 +132,11 @@ console.log('Serveur entretien annuel : OK');
   assert.equal(rp.status, 401);
   console.log('Accès manager OK');
 }
+
+// Import des salaires : cumul des primes brutes (col. K) et total des jours d'absence 2026 (col. J) conservés et servis à l'AR / Olivier
+{
+  await appel('salaires-import', 'ALL', { source: 'succursales', lignes: [{ matricule: '300', nom: 'X', heures: 39, salaire39: 2000, salaireTps: 2000, primeObj: 100, cumulPrimes: 1234.5, joursAbsenceRh: 7 }] });
+  const e = await appel('equipe?code=1086&vue=ar', 'ALL'); const z = e.equipe.find(x => x.matricule === '300');
+  assert.equal(z.salaireAr.cumulPrimes, 1234.5); assert.equal(z.salaireAr.joursAbsenceRh, 7);
+  console.log('Import cumul primes / absences OK');
+}
