@@ -16,6 +16,7 @@ const num = v => { if (v === '' || v == null) return null; const n = Number(Stri
 const txt = (v, max = 80) => String(v == null ? '' : v).trim().slice(0, max);
 
 async function schema(db) {
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_mouvements (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT, maj_par TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_salaires (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_saisies (code TEXT NOT NULL, matricule TEXT NOT NULL, data_json TEXT NOT NULL, statut TEXT NOT NULL DEFAULT \'brouillon\', maj_le TEXT, PRIMARY KEY (code, matricule))').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_validations (code TEXT PRIMARY KEY, signature_ar TEXT NOT NULL, maj_le TEXT)').run();
@@ -143,9 +144,17 @@ function gratifications(manager, r, casRetenu) {
 }
 
 // Membres d'un magasin : personnes rattachées par Suivi Stats + personnes ajoutées à la main (oubliées de la liste)
+// Mouvements de janvier 2027 : changement de poste (contrat 2027 collaborateur / manager) et changement de magasin (la personne passe dans la liste du NOUVEAU magasin)
+async function lireMouvements(env) {
+  const out = {};
+  ((await env.DB.prepare('SELECT matricule, data_json FROM ea_mouvements').all()).results || []).forEach(x => { try { out[x.matricule] = JSON.parse(x.data_json); } catch (e) { } });
+  return out;
+}
+const sansZeros = c => String(c == null ? '' : c).trim().replace(/^0+(?=\d)/, '');
 async function membres(env, r, code) {
   const ajouts = ((await env.DB.prepare('SELECT matricule, data_json FROM ea_ajouts WHERE code = ?').bind(code).all()).results || []);
-  const base = r.lignes.filter(l => (l.codes || []).map(String).includes(code));
+  const mv = await lireMouvements(env), cc = sansZeros(code);
+  const base = r.lignes.filter(l => (l.codes || []).map(String).includes(code) && !(mv[l.matricule] && mv[l.matricule].nouveauCode && sansZeros(mv[l.matricule].nouveauCode) !== cc));
   const vus = new Set(base.map(l => String(l.matricule)));
   const out = base.slice();
   for (const a of ajouts) {
@@ -153,7 +162,12 @@ async function membres(env, r, code) {
     if (d.manuel) out.push({ matricule: a.matricule, nom: d.nom, prenom: d.prenom, poste: d.poste, entree: d.entree || null, manuel: true, ajoute: true, codes: [code] });
     else if (!vus.has(String(a.matricule))) { const l = r.lignes.find(x => String(x.matricule) === String(a.matricule)); if (l) out.push({ ...l, ajoute: true }); }
   }
-  return out;
+  // arrivées d'autres magasins (changement de magasin en janvier 2027)
+  for (const [m, d] of Object.entries(mv)) {
+    if (!d.nouveauCode || sansZeros(d.nouveauCode) !== cc || out.some(l => String(l.matricule) === String(m))) continue;
+    const l = r.lignes.find(x => String(x.matricule) === String(m)); if (l) out.push({ ...l, arriveDe: d.deCode || null, codes: [code] });
+  }
+  return out.map(l => { const d = mv[l.matricule] || {}; return { ...l, mouvement: (d.contrat2027 || d.nouveauCode) ? d : null, manager2027: d.contrat2027 ? d.contrat2027 === 'manager' : String(l.poste || '').toLowerCase().includes('manager') }; });
 }
 
 // Enveloppe de l'animateur réseau : total déjà réparti sur tous les magasins du même AR
@@ -162,9 +176,10 @@ async function enveloppeAr(ctx, env, code, sauf) {
   const ar = (mags.find(m => String(m.code) === String(code)) || {}).animateur || '';
   const codes = new Set(mags.filter(m => ar && (m.animateur || '') === ar).map(m => String(m.code)));
   codes.add(String(code));
-  let utilise = 0;
+  let utilise = 0; const mv = await lireMouvements(env);
   ((await env.DB.prepare('SELECT code, matricule, data_json FROM ea_saisies').all()).results || []).forEach(x => {
     if (!codes.has(String(x.code)) || (sauf && x.code === sauf.code && x.matricule === sauf.matricule)) return;
+    if (mv[x.matricule] && mv[x.matricule].nouveauCode && sansZeros(mv[x.matricule].nouveauCode) !== sansZeros(x.code)) return;
     try { const e = JSON.parse(x.data_json).enveloppe; if (e) utilise += (e.fixe || 0) + (e.prime || 0); } catch (er) { }
   });
   return { ar, plafond: ENVELOPPE_AR, utilise: Math.round(utilise * 100) / 100 };
@@ -185,7 +200,7 @@ async function moyenneEquipe(env, r, code) {
   ((await env.DB.prepare('SELECT matricule, data_json FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = JSON.parse(x.data_json); } catch (e) { } });
   const valeurs = [];
   (await membres(env, r, code)).forEach(l => {
-    if (String(l.poste || '').toLowerCase().includes('manager')) return;
+    if (l.manager2027) return;
     const sa = saisies[l.matricule]; if (!sa || sa.absent || sa.objectif2027 == null) return;
     const v = Number(sa.objectif2027); if (Number.isFinite(v)) valeurs.push(v);
   });
@@ -212,7 +227,7 @@ export async function traiterEntretienAnnuel(ctx) {
   // Une session AR présentée mais périmée donne 401 (l'appli redemande la connexion Zimbra) : elle ne doit jamais retomber en « manager » parce qu'un poste magasin est aussi enregistré sur le même navigateur
   if (!ar && !request.headers.get('X-AR-Session') && request.headers.get('X-Store-Token') === ctx.storeSecret && ctx.verifierMagasin) { try { codeManager = await ctx.verifierMagasin(request.headers.get('X-Magasin-Session')); } catch (e) { } }
   if (codeManager) {
-    if (!['equipe', 'saisie', 'swot', 'options-magasin', 'mutation', 'cas-particulier'].includes(chemin)) return rep({ ok: false, error: 'Non autorisé pour un manager.' }, 403);
+    if (!['equipe', 'saisie', 'swot', 'options-magasin', 'mutation', 'cas-particulier', 'mouvement'].includes(chemin)) return rep({ ok: false, error: 'Non autorisé pour un manager.' }, 403);
     const meme = c => String(c == null ? '' : c).trim().replace(/^0+(?=\d)/, '') === String(codeManager).trim().replace(/^0+(?=\d)/, '');
     if (request.method === 'GET') {
       if (!meme(url.searchParams.get('code'))) return rep({ ok: false, error: 'Magasin hors de votre périmètre.' }, 403);
@@ -298,7 +313,7 @@ export async function traiterEntretienAnnuel(ctx) {
     if (chemin === 'reinitialiser' && request.method === 'POST') {
       const b = await request.json();
       if (b.confirmation !== 'EFFACER') return rep({ ok: false, error: 'Confirmation manquante' }, 400);
-      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot', 'ea_options_magasin', 'ea_mutations', 'ea_forcages']) await env.DB.prepare('DELETE FROM ' + t).run();
+      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot', 'ea_options_magasin', 'ea_mutations', 'ea_forcages', 'ea_mouvements']) await env.DB.prepare('DELETE FROM ' + t).run();
       return rep({ ok: true });
     }
 
@@ -333,7 +348,7 @@ export async function traiterEntretienAnnuel(ctx) {
       ((await env.DB.prepare('SELECT matricule, data_json, statut, maj_le FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = { ...JSON.parse(x.data_json), statut: x.statut, maj: x.maj_le }; } catch (e) { } });
       const val = await env.DB.prepare('SELECT signature_ar, maj_le FROM ea_validations WHERE code = ?').bind(code).first();
       const vueManager = url.searchParams.get('vue') === 'manager'; // le manager ne voit pas sa propre fiche : elle est traitée avec l'AR (ou Olivier)
-      const equipe = (await membres(env, r, code)).filter(l => !(vueManager && String(l.poste || '').toLowerCase().includes('manager'))).map(l => {
+      const equipe = (await membres(env, r, code)).filter(l => !(vueManager && l.manager2027)).map(l => {
         const c = l.calcul || {}, ap = l.resultats || {};
         const nouveau = (!l.entree && !l.manuel) || (l.entree && String(l.entree).slice(0, 10) > PARAMS_ENTREE_MAX);
         return {
@@ -344,6 +359,7 @@ export async function traiterEntretienAnnuel(ctx) {
           gratifications: (nouveau || l.manuel) ? null : gratifications(String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
           salaireAr: vueManager || !l.salaire ? null : { heures: l.salaire.heures, salaire39: l.salaire.salaire39, primeObj: l.salaire.primeObj, cumulPrimes: l.salaire.cumulPrimes == null ? null : l.salaire.cumulPrimes, joursAbsenceRh: l.salaire.joursAbsenceRh == null ? null : l.salaire.joursAbsenceRh, nouveauSalaire39: c.nouveauSalaire39, nouvellePrimeObj: c.nouvellePrimeObj, plafond: c.plafond, salaireDejaPlafond: !!c.salaireDejaPlafond, primeDejaPlafond: !!c.primeDejaPlafond, alertes: c.alertes || [] },
           ajoute: !!l.ajoute, manuel: !!l.manuel,
+          manager2027: !!l.manager2027, mouvement: l.mouvement ? { contrat2027: l.mouvement.contrat2027 || null, nouveauCode: l.mouvement.nouveauCode || null } : null, arriveDe: l.arriveDe || null,
           // 15/12/2026 : prorata de l'augmentation (présence des alternants, absences), mutation, forçage (détail réservé à Olivier)
           prorata: l.manuel || !l.agenda ? null : { tauxPresence: l.agenda.tauxPresence, joursEcole: l.agenda.joursEcole, joursAbsence: l.agenda.joursAbsence, tauxAbsence: l.agenda.tauxAbsence, absenceRetenue: l.agenda.absenceRetenue, seuilAbsenceJours: l.agenda.seuilAbsenceJours, moisCouverts: l.agenda.moisCouverts, coefAugmentation: c.prorataAugmentation ? c.prorataAugmentation.coef : null, montantAvant: c.prorataAugmentation ? c.prorataAugmentation.montantAvant : null },
           mutation: l.mutation || null,
@@ -358,6 +374,26 @@ export async function traiterEntretienAnnuel(ctx) {
     }
 
     // Enveloppe de l'AR : répartition libre (part fixe / part prime d'objectif) entre les personnes non expertes, dans la limite de 260 €
+    // Changement de poste / de magasin en janvier 2027 : contrat 2027 à utiliser, ou nouveau magasin (la personne quitte cette liste et rejoint celle du nouveau magasin)
+    if (chemin === 'mouvement' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20), m = String(b.matricule || '');
+      if (!code || !m) return rep({ ok: false, error: 'Paramètres manquants' }, 400);
+      const r = await calculReseau(ctx, env); if (r.erreur) return rep({ ok: false, error: r.erreur }, 500);
+      const l = (await membres(env, r, code)).find(x => String(x.matricule) === m);
+      if (!l) return rep({ ok: false, error: 'Personne hors de cette équipe' }, 404);
+      if (estManager && await env.DB.prepare('SELECT 1 AS x FROM ea_validations WHERE code = ?').bind(code).first()) return rep({ ok: false, error: 'Équipe déjà validée : seul l\'animateur réseau peut modifier' }, 409);
+      const contrat = b.contrat2027 === 'manager' || b.contrat2027 === 'collaborateur' ? b.contrat2027 : null;
+      let nouveauCode = txt(b.nouveauCode, 20).replace(/^0+(?=\d)/, '') || null;
+      let mags = []; try { mags = await ctx.magasins(); } catch (e) { }
+      if (nouveauCode && mags.length && !mags.some(x => sansZeros(x.code) === nouveauCode)) return rep({ ok: false, error: 'Magasin inconnu : ' + nouveauCode }, 400);
+      if (nouveauCode && nouveauCode === sansZeros(code)) nouveauCode = null;
+      const avant = (await lireMouvements(env))[m] || {};
+      const deCode = nouveauCode ? (avant.nouveauCode && avant.deCode ? avant.deCode : code) : null;
+      if (!contrat && !nouveauCode) await env.DB.prepare('DELETE FROM ea_mouvements WHERE matricule = ?').bind(m).run();
+      else await env.DB.prepare('INSERT INTO ea_mouvements (matricule, data_json, maj_le, maj_par) VALUES (?, ?, ?, ?) ON CONFLICT(matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le, maj_par = excluded.maj_par').bind(m, JSON.stringify({ contrat2027: contrat, nouveauCode, deCode }), new Date().toISOString(), String(ar)).run();
+      return rep({ ok: true });
+    }
+
     if (chemin === 'enveloppe' && request.method === 'POST') {
       const b = await request.json(), code = txt(b.code, 20), m = String(b.matricule || '');
       const fixe = Math.round((num(b.fixe) || 0) * 100) / 100, prime = Math.round((num(b.prime) || 0) * 100) / 100;
