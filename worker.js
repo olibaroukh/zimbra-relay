@@ -9900,6 +9900,16 @@ const { results } = await this.env.DB.prepare('SELECT magasin_code AS code, SUM(
 const out = {}; (results || []).forEach(r => { if (r.code) out[String(r.code)] = Math.round((r.total || 0) * 10) / 10; });
 return out;
 }
+async salairesRenta() {
+// 17/12/2026 : renta salariale individuelle (Suivi Stats). Lien INTERNE uniquement (jamais une route publique) : salaire au temps de travail
+// par matricule (tableau de janvier de l'entretien annuel). Suivi Stats n'en garde ni la valeur ni le salaire : il calcule un pourcentage et une couleur.
+try {
+const { results } = await this.env.DB.prepare('SELECT matricule, data_json FROM ea_salaires').all();
+const out = {};
+for (const r of (results || [])) { try { const d = JSON.parse(r.data_json); const v = Number(d.salaireTps != null ? d.salaireTps : d.salaire39); if (v > 0) out[String(r.matricule)] = Math.round(v * 100) / 100; } catch (e) { } }
+return { ok: true, salaires: out };
+} catch (e) { return { ok: false, error: String(e && e.message || e), salaires: {} }; }
+}
 async rhGenre(mois) {
 // Hommes / femmes par magasin d'après le dernier import RH (bilan-passage) au plus tard au mois indiqué ; multi-sites au prorata
 const m = String(mois || ''); if (!/^\d{4}-\d{2}$/.test(m)) return { mois: null, magasins: {} };
