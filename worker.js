@@ -9900,15 +9900,33 @@ const { results } = await this.env.DB.prepare('SELECT magasin_code AS code, SUM(
 const out = {}; (results || []).forEach(r => { if (r.code) out[String(r.code)] = Math.round((r.total || 0) * 10) / 10; });
 return out;
 }
-async salairesRenta() {
-// 17/12/2026 : renta salariale individuelle (Suivi Stats). Lien INTERNE uniquement (jamais une route publique) : salaire au temps de travail
-// par matricule (tableau de janvier de l'entretien annuel). Suivi Stats n'en garde ni la valeur ni le salaire : il calcule un pourcentage et une couleur.
+async salairesRenta(annee, typesAbsence) {
+// 17/12/2026 : renta salariale individuelle (Suivi Stats). Lien INTERNE uniquement (jamais une route publique) :
+//  - salaire au temps de travail par matricule (tableau de salaires de l'entretien annuel) ;
+//  - jours d'absence NON PAYÉES par Optical Center (types donnés par Suivi Stats) et jours de référence, d'après l'agenda RH importé de l'année.
+// Suivi Stats n'en garde ni la valeur ni le salaire : il calcule un pourcentage et une couleur.
 try {
 const { results } = await this.env.DB.prepare('SELECT matricule, data_json FROM ea_salaires').all();
 const out = {};
 for (const r of (results || [])) { try { const d = JSON.parse(r.data_json); const v = Number(d.salaireTps != null ? d.salaireTps : d.salaire39); if (v > 0) out[String(r.matricule)] = Math.round(v * 100) / 100; } catch (e) { } }
-return { ok: true, salaires: out };
-} catch (e) { return { ok: false, error: String(e && e.message || e), salaires: {} }; }
+const absences = {}; let moisAgenda = 0;
+try {
+const a = String(annee || new Date().getFullYear());
+const types = new Set((typesAbsence || []).map(t => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()));
+const rows = ((await this.env.DB.prepare('SELECT mois, matricule, calendaires, jours_json FROM ea_agenda_jours WHERE mois >= ? AND mois <= ?').bind(a + '-01', a + '-12').all()).results || []);
+const vus = new Set();
+for (const x of rows) {
+vus.add(x.mois);
+const m = String(x.matricule).replace(/^0+(?=\d)/, '');
+const o = absences[m] = absences[m] || { jours: 0, ref: 0 };
+o.ref += (Number(x.calendaires) || 0) * 5 / 7;
+let j; try { j = JSON.parse(x.jours_json); } catch (e) { j = {}; }
+for (const [col, n] of Object.entries(j || {})) { const k = String(col).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); if (types.has(k)) o.jours += Number(n) || 0; }
+}
+moisAgenda = vus.size;
+} catch (e) { /* agenda RH pas encore importé : pas d'ajustement d'absences */ }
+return { ok: true, salaires: out, absences, moisAgenda };
+} catch (e) { return { ok: false, error: String(e && e.message || e), salaires: {}, absences: {}, moisAgenda: 0 }; }
 }
 async rhGenre(mois) {
 // Hommes / femmes par magasin d'après le dernier import RH (bilan-passage) au plus tard au mois indiqué ; multi-sites au prorata
