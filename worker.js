@@ -338,6 +338,23 @@ async function chargerPerimetreIdent(ar) {
   try { const r = await _suiviBinding.perimetreTerrain(e); _perimEmail.set(e, { codes: new Set(r ? r.codes.map(String) : []), at: Date.now() }); }
   catch (err) { console.error('périmètre', e, err); }
 }
+// 17/12/2026 (étape 2) : un animateur est reconnu par son COMPTE (Suivi Stats › Réglages › Accès des équipes) et non plus
+// seulement par son nom. Le compte désigne le nom d'animateur de la personne : liste « Animateurs régionaux (AR) » ou
+// « Animateurs terrain » de son périmètre. S'il y a exactement UN nom qui existe dans le référentiel des magasins, c'est
+// son identité (le nom, comme avant : bilans, remplacements et récaps restent rangés sous le même nom). Sinon null :
+// la reconnaissance par e-mail / par nom (secours) puis le périmètre par compte prennent le relais, comme avant.
+async function identiteDepuisCompte(emailLower, stores) {
+  if (!emailLower || !_suiviBinding || typeof _suiviBinding.compteTerrain !== 'function') return null;
+  try {
+    const c = await _suiviBinding.compteTerrain(emailLower);
+    if (!c) return null;
+    const noms = [...new Set([...(c.ar || []), ...(c.animateursTerrain || [])].map(String))];
+    const connus = new Map(); // nom normalisé -> nom tel qu'il est écrit dans le référentiel
+    for (const s of stores || []) for (const n of [s.animateur, s.arSiege]) if (n && !connus.has(normalizeName(n))) connus.set(normalizeName(n), n);
+    const valides = [...new Set(noms.map(n => connus.get(normalizeName(n))).filter(Boolean))];
+    return valides.length === 1 ? valides[0] : null;
+  } catch (e) { console.error('identité par compte', emailLower, e); return null; }
+}
 function arsVisibles(ar) {
   const j = jourParis(), set = new Set(ar ? [ar] : []);
   _remplacements.forEach(r => { if (r.remplacant === ar && r.du <= j && r.au >= j) set.add(r.remplace); });
@@ -5682,6 +5699,10 @@ ar = 'ALL';
 } else {
 const stores = await getMagasinsServerSide();
 const emailLogin = (zimbraUser || '').trim().toLowerCase();
+// 0. (17/12/2026) Reconnaissance par le COMPTE Suivi Stats (étape 2) : prioritaire.
+ar = await identiteDepuisCompte(emailLogin, stores);
+if (ar) { /* reconnu par son compte */ }
+else {
 // 1. Correspondance directe et fiable : l'email utilisé pour l'authentification
 // Zimbra est comparé à la colonne `animateur_email`, déjà utilisée pour l'envoi
 // des mails automatiques aux AR (donc déjà validée par l'usage, pas une heuristique).
@@ -5693,6 +5714,7 @@ ar = emailMatch.animateur;
 // `animateur_email` ne serait pas encore renseigné dans magasins.csv.
 const uniqueARs = [...new Set(stores.map(s => s.animateur).filter(Boolean))];
 ar = uniqueARs.find(a => normalizeName(a) === normalizedLogin) || null;
+}
 }
 }
 // 27/11/2026 : pas AR → directeur pays, direction internationale / franchise, franchisé… (périmètre fourni par Suivi Stats)
@@ -5784,11 +5806,14 @@ if (estLoginOlivier(user)) {
 ar = 'ALL';
 } else {
 const stores = await getMagasinsServerSide();
+ar = await identiteDepuisCompte(emailLower, stores); // 17/12/2026 : le compte d'abord (étape 2)
+if (!ar) {
 const emailMatch = stores.find(s => s.animateurEmail && s.animateurEmail.trim().toLowerCase() === emailLower);
 if (emailMatch) ar = emailMatch.animateur;
 else {
 const uniqueARs = [...new Set(stores.map(s => s.animateur).filter(Boolean))];
 ar = uniqueARs.find(a => normalizeName(a) === normalizedLogin) || null;
+}
 }
 }
 // 29/11/2026 : pas AR → directeur pays, direction franchise, franchisé… : s'il a des magasins dans les applis terrain
