@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { traiterObjectifs2027 } from './objectifs-2027.js';
+import { traiterVoteAgents } from './vote-agents.js';
 import { traiterEntretienAnnuel, enregistrerAgendaJours } from './entretien-annuel.js';
 // Relais Zimbra pour bilan-passage + repartition_stocks.html — Olivier Baroukh / Optical Center
 // Ce Worker retransmet les appels SOAP et l'upload de pièce jointe vers Zimbra
@@ -5470,6 +5471,12 @@ return j(r, r.ok ? 200 : 502);
 // Chemins /objectifs-2027/* : init, magasin, reponse, compteur (clé de réunion) ; export, supprimer (session AR « ALL »).
 if (url.pathname.startsWith('/objectifs-2027/')) {
 return await traiterObjectifs2027({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession });
+}
+
+// 19/12/2026 : vote « agents IA » de la réunion produit (module vote-agents.js ; même clé de réunion OBJ_CLE que les objectifs 2027).
+// Chemins /vote-agents/* : config, voter, resultats (clé de réunion) ; admin/config, admin/export, admin/reset (session AR « ALL »).
+if (url.pathname.startsWith('/vote-agents/')) {
+return await traiterVoteAgents({ request, env, url, corsHeaders, verifierAr: verifyArSession });
 }
 
 // 04/12/2026 : détail de l'ETP par magasin (qui est pris en compte, avec quel ETP) pour les fenêtres des présentations de réunion managers.
