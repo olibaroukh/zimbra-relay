@@ -3,8 +3,8 @@
 // Module autonome, appelé par worker.js pour les chemins /vote-agents/*.
 //
 // Accès :
-//  - participants (config, voter, resultats) : « clé de réunion » = variable Cloudflare OBJ_CLE (la même que le formulaire Objectifs 2027,
-//    aucune nouvelle variable à créer). Elle est dans le QR code affiché en réunion.
+//  - participants (config, voter, resultats) : « clé du vote » = variable Cloudflare VOTE_CLE (à créer : clé dédiée, distincte de celle des
+//    objectifs 2027, qui donne accès à la liste des collaborateurs). À défaut de VOTE_CLE, la clé OBJ_CLE est acceptée. Elle est dans le QR code.
 //  - administration (admin/export, admin/config, admin/reset) : session AR « ALL » (Olivier).
 // Données : tables D1 vote_agents_config (une ligne) et vote_agents_votes (une ligne par téléphone, un nouveau vote remplace le précédent).
 
@@ -27,7 +27,7 @@ const PAR_DEFAUT = {
 };
 
 function cleOk(env, k) {
-  const a = String((env && env.OBJ_CLE) || ''), b = String(k || '');
+  const a = String((env && (env.VOTE_CLE || env.OBJ_CLE)) || ''), b = String(k || '');
   if (a.length < 4 || a.length !== b.length) return false;
   let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
