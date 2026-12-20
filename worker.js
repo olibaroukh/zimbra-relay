@@ -2699,13 +2699,18 @@ const s = String(ts);
 const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z');
 return isNaN(d.getTime()) ? null : d;
 }
-function activiteParisDate(ts) {
-const d = activiteParseTs(ts);
-return d ? d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' }) : null;
+// 20/12 : fuseau optionnel (celui du magasin) ; sans fuseau = Paris, comme avant.
+function fuseauValide(tz) {
+if (!tz) return 'Europe/Paris';
+try { new Intl.DateTimeFormat('fr-FR', { timeZone: tz }); return tz; } catch (e) { return 'Europe/Paris'; }
 }
-function activiteParisHeure(ts) {
+function activiteParisDate(ts, tz) {
 const d = activiteParseTs(ts);
-return d ? d.toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }) : null;
+return d ? d.toLocaleDateString('sv-SE', { timeZone: fuseauValide(tz) }) : null;
+}
+function activiteParisHeure(ts, tz) {
+const d = activiteParseTs(ts);
+return d ? d.toLocaleTimeString('fr-FR', { timeZone: fuseauValide(tz), hour: '2-digit', minute: '2-digit' }) : null;
 }
 // Requête tolérante : essaie d'abord avec la colonne d'horodatage, puis sans
 // (toutes les tables n'ont pas forcément de created_at). Jamais bloquant :
@@ -2723,6 +2728,9 @@ return [];
 async function buildActiviteJour(env, scope, jour) {
 const today = parisTodayIso();
 const maintenant = new Date().toLocaleTimeString('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
+const tzDe = (st) => fuseauValide(st && st.fuseau);
+const heureLocale = (st) => new Date().toLocaleTimeString('fr-FR', { timeZone: tzDe(st), hour: '2-digit', minute: '2-digit' });
+const jourLocal = (st) => new Date().toLocaleDateString('sv-SE', { timeZone: tzDe(st) });
 const veille = addDaysIso(jour, -1);
 const [y, m, d] = jour.split('-').map(Number);
 const jourNonPadde = y + '-' + m + '-' + d; // format date_key d'Observations Terrain
@@ -2762,13 +2770,17 @@ activiteQuery(env, ['SELECT magasin_code, MAX(date_controle) AS d FROM notes_equ
 const fermSet = fermeturesReseauSet(fermetures);
 const feries = feriesFermesSet(y, false);
 const feriesAM = feriesFermesSet(y, true);
-const estDimanche = new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0;
-const butoirPasse = jour < today || (jour === today && maintenant >= LANCEMENT_HEURE_BUTOIR);
+const jourSemaine = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 
 const res = {};
 for (const s of scope) {
-const ferie = s.alsaceMoselle ? feriesAM.has(jour) : feries.has(jour);
-const attendu = !estDimanche && !ferie && !fermSet.has(jour);
+// Calendrier du magasin : jour de repos du pays, fériés français seulement en France,
+// heure butoir lue à l'heure locale du magasin (sans fuseau : Paris, comme avant).
+const cal = calendrierMagasin(s);
+const ferie = cal.france ? (s.alsaceMoselle ? feriesAM.has(jour) : feries.has(jour)) : false;
+const todayLocal = jourLocal(s);
+const butoirPasse = jour < todayLocal || (jour === todayLocal && heureLocale(s) >= LANCEMENT_HEURE_BUTOIR);
+const attendu = jourSemaine !== cal.repos && !ferie && !fermSet.has(jour);
 res[s.code] = {
 code: s.code, libelle: s.libelle, animateur: s.animateur || null,
 lancement: { statut: attendu ? (butoirPasse ? 'manquant' : 'attendu') : 'non_attendu', heure: null, par: null },
@@ -2785,7 +2797,7 @@ events.push({ ts: dts ? dts.toISOString() : null, heure: heure || null, code: st
 for (const r of lancements) {
 const s = byCode.get(r.magasin_code); if (!s) continue;
 const L = res[s.code].lancement;
-const heure = activiteParisHeure(r.created_at);
+const heure = activiteParisHeure(r.created_at, s.fuseau);
 // 14/10 : réunion mensuelle = lancement du jour, jamais « en retard » (elle
 // peut se tenir le soir) — heure retenue nulle pour le butoir.
 if (r.reunion_id) {
@@ -2804,16 +2816,16 @@ L.enRetard = L.statut === 'fait' && !!L.heure && L.heure > LANCEMENT_HEURE_BUTOI
 }
 for (const r of bilans) {
 const s = byCode.get(r.magasin_code); if (!s) continue;
-const saisiLe = activiteParisDate(r.created_at);
+const saisiLe = activiteParisDate(r.created_at, s.fuseau);
 if (r.date !== jour && saisiLe !== jour) continue;
-const heure = saisiLe === jour ? activiteParisHeure(r.created_at) : null;
+const heure = saisiLe === jour ? activiteParisHeure(r.created_at, s.fuseau) : null;
 const B = res[s.code].bilan || (res[s.code].bilan = { nb: 0, heure: null, par: null });
 B.nb++; if (heure && (!B.heure || heure > B.heure)) B.heure = heure; B.par = r.ar || B.par;
 pushEvent(s, 'bilan', 'Bilan de passage' + (r.date !== jour ? ' (visite du ' + r.date.split('-').reverse().join('/') + ')' : ''), r.ar, saisiLe === jour ? r.created_at : null, heure);
 }
 for (const r of entretiens) {
 const s = byCode.get(r.magasin_code); if (!s) continue;
-const heure = activiteParisHeure(r.created_at);
+const heure = activiteParisHeure(r.created_at, s.fuseau);
 const E = res[s.code].entretien || (res[s.code].entretien = { nb: 0, heure: null, par: null, types: [] });
 E.nb++; if (heure && (!E.heure || heure > E.heure)) E.heure = heure; E.par = r.rempli_par || E.par;
 if (r.type && !E.types.includes(r.type)) E.types.push(r.type);
@@ -2821,7 +2833,7 @@ pushEvent(s, 'entretien', r.type, r.rempli_par, r.created_at, heure);
 }
 for (const r of notes) {
 const s = byCode.get(r.magasin_code); if (!s) continue;
-const heure = activiteParisHeure(r.created_at);
+const heure = activiteParisHeure(r.created_at, s.fuseau);
 const Q = res[s.code].equipe || (res[s.code].equipe = { nb: 0, heure: null, par: null });
 Q.nb++; if (heure && (!Q.heure || heure > Q.heure)) Q.heure = heure; Q.par = r.ar_nom || Q.par;
 pushEvent(s, 'equipe', 'Évaluation équipe' + (r.tache ? ' — ' + r.tache : ''), r.ar_nom, r.created_at, heure);
@@ -2829,7 +2841,7 @@ pushEvent(s, 'equipe', 'Évaluation équipe' + (r.tache ? ' — ' + r.tache : ''
 for (const r of observations) {
 if (!r.magasin || r.magasin === 'Info générale') continue;
 const s = byNom.get(normalizeName(r.magasin)); if (!s) continue;
-const heure = activiteParisHeure(r.created_at);
+const heure = activiteParisHeure(r.created_at, s.fuseau);
 const O = res[s.code].observation || (res[s.code].observation = { nb: 0, heure: null });
 O.nb++; if (heure && (!O.heure || heure > O.heure)) O.heure = heure;
 pushEvent(s, 'observation', 'Observation' + (r.theme ? ' — ' + r.theme : ''), null, r.created_at, heure);
@@ -2840,12 +2852,12 @@ let items = {};
 try { items = JSON.parse(r.items_json || '{}'); } catch (e) {}
 let nb = 0, dernier = null, par = null;
 for (const it of Object.values(items)) {
-if (!it || !it.checked_at || activiteParisDate(it.checked_at) !== jour) continue;
+if (!it || !it.checked_at || activiteParisDate(it.checked_at, s.fuseau) !== jour) continue;
 nb++;
 if (!dernier || it.checked_at > dernier) { dernier = it.checked_at; par = it.controleur || par; }
 }
-res[s.code].kaizen = { fait: nb > 0, nbItems: nb, heure: activiteParisHeure(dernier), par, score: r.score, scoreMax: r.score_max };
-if (nb > 0) pushEvent(s, 'kaizen', 'Kaizen — ' + nb + ' item' + (nb > 1 ? 's' : '') + ' contrôlé' + (nb > 1 ? 's' : ''), par, dernier, activiteParisHeure(dernier));
+res[s.code].kaizen = { fait: nb > 0, nbItems: nb, heure: activiteParisHeure(dernier, s.fuseau), par, score: r.score, scoreMax: r.score_max };
+if (nb > 0) pushEvent(s, 'kaizen', 'Kaizen — ' + nb + ' item' + (nb > 1 ? 's' : '') + ' contrôlé' + (nb > 1 ? 's' : ''), par, dernier, activiteParisHeure(dernier, s.fuseau));
 }
 const joursEntre = (iso) => Math.round((Date.parse(jour + 'T00:00:00Z') - Date.parse(String(iso).slice(0, 10) + 'T00:00:00Z')) / 86400000);
 for (const r of derniersBilans) { const s = byCode.get(r.magasin_code); if (s && r.d) res[s.code].bilanJours = joursEntre(r.d); }
@@ -2860,10 +2872,10 @@ if (!dernierPedlv[r.magasin_key] || r.updated_at > dernierPedlv[r.magasin_key]) 
 for (const s of scope) {
 const ts = dernierPedlv[normalizeName(s.libelle)];
 if (!ts) continue;
-const dj = activiteParisDate(ts);
+const dj = activiteParisDate(ts, s.fuseau);
 const joursDepuis = Math.round((Date.parse(jour + 'T00:00:00Z') - Date.parse(dj + 'T00:00:00Z')) / 86400000);
-res[s.code].pedlv = { fait: joursDepuis === 0, heure: joursDepuis === 0 ? activiteParisHeure(ts) : null, joursDepuis };
-if (joursDepuis === 0) pushEvent(s, 'pedlv', 'Pour être dans le vert', null, ts, activiteParisHeure(ts));
+res[s.code].pedlv = { fait: joursDepuis === 0, heure: joursDepuis === 0 ? activiteParisHeure(ts, s.fuseau) : null, joursDepuis };
+if (joursDepuis === 0) pushEvent(s, 'pedlv', 'Pour être dans le vert', null, ts, activiteParisHeure(ts, s.fuseau));
 }
 
 events.sort((a, b) => {
