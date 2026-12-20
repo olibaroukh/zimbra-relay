@@ -377,6 +377,7 @@ return r.magasins.map(m => ({
 code: String(m.code || '').trim(), libelle: m.libelle || '', animateur: m.animateur || '', animateurEmail: m.animateurEmail || '',
 email: m.email || '', googlePlaceId: m.googlePlaceId || '', concept: m.concept || '', meubleVitrine: !!m.meubleVitrine,
 presentoirVerres: !!m.presentoirVerres, alsaceMoselle: !!m.alsaceMoselle, effTheo: m.effTheo == null ? null : m.effTheo,
+langue: m.langue || '', devise: m.devise || '', fuseau: m.fuseau || '',
 manager: m.manager || '', objectifAnnuel: m.objectifAnnuel == null ? null : m.objectifAnnuel,
 effOpt: m.effOpt, effAudio: m.effAudio, statut: m.statut || '', pays: m.pays || '', type: m.type || '', arSiege: m.ar || '', source: 'suivi-stats',
 })).filter(x => x.code);
@@ -2999,8 +3000,7 @@ const fermSet = fermeturesReseauSet(fermetures);
 // Mois écoulé : tous les jours ouverts du mois. Mois en cours (aperçu) : jours
 // ouverts écoulés jusqu'à hier (même règle que le score de pilotage, 03/10 —
 // cas Bonneuil : 2 lancements sur 2 jours écoulés affichaient 7 %).
-const joursOuvertsStd = joursAttendusLancement(mois, false, fermSet);
-const joursOuvertsAM = joursAttendusLancement(mois, true, fermSet);
+const joursOuvertsDe = joursAttendusParMagasin(mois, fermSet);
 const finMs = Date.parse(fin + 'T23:59:59Z');
 
 // 06/11/2026 (règle d'Olivier) : sans bilan de passage dans le mois, Actions et Positionnement reprennent
@@ -3155,7 +3155,7 @@ entrees.entretiens = { eligibles: attendusAff, effectifHorsManager: att.effectif
 }
 
 // Lancements : jours lancés / jours ouverts du mois.
-const joursOuverts = store.alsaceMoselle ? joursOuvertsAM : joursOuvertsStd;
+const joursOuverts = joursOuvertsDe(store);
 const joursLances = lancParCode[code] || 0;
 sous.lancements = joursOuverts ? Math.min(100, Math.round((joursLances / joursOuverts) * 100)) : 0;
 entrees.lancements = { joursLances, joursOuverts };
@@ -3573,15 +3573,18 @@ return set;
 }
 // Nombre de jours attendus dans le mois `mois` (YYYY-MM), éventuellement
 // arrêté à `jusquAuIso` inclus (jours écoulés).
-function compterJoursAttendus(mois, alsaceMoselle, fermSet, jusquAuIso) {
+// 20/12/2026 (socle pays) : 5e paramètre facultatif `calendrier` = { france, repos } (voir calendrierMagasin).
+// Sans lui, comportement inchangé : repos le dimanche, fériés français, Alsace-Moselle.
+function compterJoursAttendus(mois, alsaceMoselle, fermSet, jusquAuIso, calendrier) {
 const [y, m] = mois.split('-').map(Number);
-const feries = feriesFermesSet(y, alsaceMoselle);
+const repos = calendrier && calendrier.repos != null ? calendrier.repos : 0;
+const feries = calendrier && calendrier.france === false ? new Set() : feriesFermesSet(y, alsaceMoselle);
 const nbJours = new Date(Date.UTC(y, m, 0)).getUTCDate();
 let n = 0;
 for (let d = 1; d <= nbJours; d++) {
 const iso = isoDateUTC(y, m - 1, d);
 if (jusquAuIso && iso > jusquAuIso) break;
-if (new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0) continue;
+if (new Date(Date.UTC(y, m - 1, d)).getUTCDay() === repos) continue;
 if (feries.has(iso) || fermSet.has(iso)) continue;
 n++;
 }
@@ -3593,12 +3596,30 @@ return n;
 // aujourd'hui si aucun jour n'est encore écoulé (1er du mois). Les lancements
 // d'aujourd'hui comptent quand même au numérateur ; taux plafonné à 100 %.
 // Mois passé : mois complet.
-function joursAttendusLancement(mois, alsaceMoselle, fermSet) {
+function joursAttendusLancement(mois, alsaceMoselle, fermSet, calendrier) {
 const today = parisTodayIso();
 const moisCourant = today.slice(0, 7);
-if (mois !== moisCourant) return compterJoursAttendus(mois, alsaceMoselle, fermSet);
-const hier = compterJoursAttendus(mois, alsaceMoselle, fermSet, addDaysIso(today, -1));
-return hier > 0 ? hier : compterJoursAttendus(mois, alsaceMoselle, fermSet, today);
+if (mois !== moisCourant) return compterJoursAttendus(mois, alsaceMoselle, fermSet, undefined, calendrier);
+const hier = compterJoursAttendus(mois, alsaceMoselle, fermSet, addDaysIso(today, -1), calendrier);
+return hier > 0 ? hier : compterJoursAttendus(mois, alsaceMoselle, fermSet, today, calendrier);
+}
+// 20/12/2026 (socle pays) : calendrier d'un magasin. France (ou pays vide) : dimanche + fériés français, comme avant.
+// Autre pays : jour de repos du pays (samedi pour Israël, dimanche ailleurs), sans les fériés français ;
+// les fermetures déclarées dans « Fermetures réseau » s'appliquent à tous les magasins (par pays : étape suivante).
+const REPOS_PAYS = { ISRAEL: 6 };
+function calendrierMagasin(st) {
+const pays = String((st && st.pays) || '').trim().toUpperCase();
+const france = !pays || pays === 'FRANCE';
+return { france, repos: REPOS_PAYS[pays] != null ? REPOS_PAYS[pays] : 0, cle: france ? 'F' : pays };
+}
+// Jours attendus d'un magasin pour un mois, mis en cache par calendrier (évite de recalculer pour chaque magasin).
+function joursAttendusParMagasin(mois, fermSet) {
+const cache = {};
+return st => {
+const am = !!(st && st.alsaceMoselle), cal = calendrierMagasin(st), k = (am ? 'A' : 'S') + cal.cle;
+if (cache[k] === undefined) cache[k] = joursAttendusLancement(mois, am, fermSet, cal);
+return cache[k];
+};
 }
 
 // Suivi Managers → score de santé, phase 3 (18/09) — deux nouveaux signaux :
@@ -3748,11 +3769,10 @@ const entretiensMoisParMagasin = {};
 // différence possible entre magasins : l'Alsace-Moselle (2 fériés de plus).
 const stores = storesRef;
 const fermSet = fermeturesReseauSet(await getFermeturesReseau(env));
-const joursAttendusStd = joursAttendusLancement(moisActuel, false, fermSet);
-const joursAttendusAM = joursAttendusLancement(moisActuel, true, fermSet);
+const joursAttendusDe = joursAttendusParMagasin(moisActuel, fermSet);
 const joursOuvertsParMagasin = {};
 stores.forEach(store => {
-if (store.code) joursOuvertsParMagasin[store.code] = store.alsaceMoselle ? joursAttendusAM : joursAttendusStd;
+if (store.code) joursOuvertsParMagasin[store.code] = joursAttendusDe(store);
 });
 
 let lancementRows = [];
@@ -9642,16 +9662,17 @@ const mois = url.searchParams.get('mois') || '';
 if (!/^\d{4}-\d{2}$/.test(mois)) return jsonError('Paramètre mois invalide (YYYY-MM)', 400, corsHeaders);
 const date = url.searchParams.get('date') || '';
 const code = (url.searchParams.get('code') || '').trim();
-let alsaceMoselle = false;
+let alsaceMoselle = false, calendrier;
 if (code) {
 const stores = await getMagasinsServerSide();
 const st = stores.find(s => s.code === code || s.code.replace(/^0+/, '') === code.replace(/^0+/, ''));
 alsaceMoselle = !!(st && st.alsaceMoselle);
+calendrier = calendrierMagasin(st);
 }
 const fermSet = fermeturesReseauSet(await getFermeturesReseau(env));
-const joursMois = compterJoursAttendus(mois, alsaceMoselle, fermSet);
+const joursMois = compterJoursAttendus(mois, alsaceMoselle, fermSet, undefined, calendrier);
 const joursEcoules = /^\d{4}-\d{2}-\d{2}$/.test(date) && date.startsWith(mois)
-? compterJoursAttendus(mois, alsaceMoselle, fermSet, date) : null;
+? compterJoursAttendus(mois, alsaceMoselle, fermSet, date, calendrier) : null;
 return new Response(JSON.stringify({ ok: true, mois, joursMois, joursEcoules, alsaceMoselle }), {
 status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders },
 });
