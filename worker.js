@@ -5586,8 +5586,8 @@ for (const r0 of rows) { const r = r0; const b = effBilans[String(r.code)]; if (
 const nb = v => v == null || v === '' ? '' : String(v).replace('.', ',');
 const on = v => v ? 'oui' : 'non';
 const propre = v => String(v == null ? '' : v).replace(/[;\r\n]/g, ' ');
-const lignes = ['code;libelle;email;manager;eff_opt;eff_audio;eff_theo;animateur;animateur_email;google_place_id;concept;meuble_vitrine;presentoir_verres;statut;Objectif Annuel;alsace_moselle']
-.concat(rows.map(r => [r.code, r.libelle, r.email, r.manager, nb(r.effOpt), nb(r.effAudio), nb(r.effTheo), r.animateur, r.animateurEmail, r.googlePlaceId, r.concept, on(r.meubleVitrine), on(r.presentoirVerres), r.statut || '', nb(r.objectifAnnuel), on(r.alsaceMoselle)].map(propre).join(';')));
+const lignes = ['code;libelle;email;manager;eff_opt;eff_audio;eff_theo;animateur;animateur_email;google_place_id;concept;meuble_vitrine;presentoir_verres;statut;Objectif Annuel;alsace_moselle;langue;devise;fuseau;pays']
+.concat(rows.map(r => [r.code, r.libelle, r.email, r.manager, nb(r.effOpt), nb(r.effAudio), nb(r.effTheo), r.animateur, r.animateurEmail, r.googlePlaceId, r.concept, on(r.meubleVitrine), on(r.presentoirVerres), r.statut || '', nb(r.objectifAnnuel), on(r.alsaceMoselle), r.langue || '', r.devise || '', r.fuseau || '', r.pays || ''].map(propre).join(';')));
 return new Response(lignes.join('\n') + '\n', { headers: { ...corsHeaders, 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store', 'X-Source-Referentiel': rows.length && rows[0].source === 'suivi-stats' ? 'suivi-stats' : 'magasins.csv' } });
 }
 
