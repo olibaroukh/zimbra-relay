@@ -2780,7 +2780,7 @@ const cal = calendrierMagasin(s);
 const ferie = cal.france ? (s.alsaceMoselle ? feriesAM.has(jour) : feries.has(jour)) : false;
 const todayLocal = jourLocal(s);
 const butoirPasse = jour < todayLocal || (jour === todayLocal && heureLocale(s) >= LANCEMENT_HEURE_BUTOIR);
-const attendu = jourSemaine !== cal.repos && !ferie && !fermSet.has(jour);
+const attendu = jourSemaine !== cal.repos && !ferie && !fermPays(fermSet, cal).has(jour);
 res[s.code] = {
 code: s.code, libelle: s.libelle, animateur: s.animateur || null,
 lancement: { statut: attendu ? (butoirPasse ? 'manquant' : 'attendu') : 'non_attendu', heure: null, par: null },
@@ -3566,28 +3566,55 @@ return json({ ok: true });
 return jsonError('Action inconnue', 400, corsHeaders);
 }
 
+// 20/12/2026 (fermetures par pays) : colonne `pays` (vide = tous les pays ; sinon le pays du référentiel en majuscules,
+// ex. ISRAEL, ESPAGNE). Créée à la demande, les fermetures déjà saisies restent valables pour tous les pays.
+let _fermPaysColonne = false;
+async function assurerColonnePaysFermetures(env) {
+  if (_fermPaysColonne || !env.DB) return;
+  try { await env.DB.prepare(`ALTER TABLE fermetures_reseau ADD COLUMN pays TEXT`).run(); } catch (e) { /* déjà présente */ }
+  _fermPaysColonne = true;
+}
 async function getFermeturesReseau(env) {
 if (!env.DB) return [];
+await assurerColonnePaysFermetures(env);
 try {
 const { results } = await env.DB.prepare(
-`SELECT id, intitule, date_debut, nb_jours FROM fermetures_reseau ORDER BY date_debut`
+`SELECT id, intitule, date_debut, nb_jours, pays FROM fermetures_reseau ORDER BY date_debut`
 ).all();
 return results || [];
-} catch (e) { return []; }
+} catch (e) {
+try {
+const { results } = await env.DB.prepare(`SELECT id, intitule, date_debut, nb_jours FROM fermetures_reseau ORDER BY date_debut`).all();
+return results || [];
+} catch (e2) { return []; }
 }
+}
+// Jours de fermeture. Le Set renvoyé contient les jours valables pour TOUS les pays (comportement d'avant) ;
+// `set.parPays[PAYS]` contient ceux d'un seul pays (voir fermPays).
 function fermeturesReseauSet(fermetures) {
 const set = new Set();
+set.parPays = {};
 (fermetures || []).forEach(f => {
 const n = Math.max(1, parseInt(f.nb_jours, 10) || 1);
-for (let i = 0; i < n; i++) set.add(addDaysIso(f.date_debut, i));
+const pays = String(f.pays || '').trim().toUpperCase();
+const cible = pays ? (set.parPays[pays] = set.parPays[pays] || new Set()) : set;
+for (let i = 0; i < n; i++) cible.add(addDaysIso(f.date_debut, i));
 });
 return set;
+}
+// Jours fermés pour le calendrier d'un magasin (tous pays + son pays). Sans calendrier : France.
+function fermPays(fermSet, cal) {
+const pays = !cal || cal.france ? 'FRANCE' : cal.cle;
+const sp = fermSet && fermSet.parPays && fermSet.parPays[pays];
+if (!sp) return fermSet;
+const u = new Set(fermSet); sp.forEach(j => u.add(j)); return u;
 }
 // Nombre de jours attendus dans le mois `mois` (YYYY-MM), éventuellement
 // arrêté à `jusquAuIso` inclus (jours écoulés).
 // 20/12/2026 (socle pays) : 5e paramètre facultatif `calendrier` = { france, repos } (voir calendrierMagasin).
 // Sans lui, comportement inchangé : repos le dimanche, fériés français, Alsace-Moselle.
 function compterJoursAttendus(mois, alsaceMoselle, fermSet, jusquAuIso, calendrier) {
+fermSet = fermPays(fermSet, calendrier);
 const [y, m] = mois.split('-').map(Number);
 const repos = calendrier && calendrier.repos != null ? calendrier.repos : 0;
 const feries = calendrier && calendrier.france === false ? new Set() : feriesFermesSet(y, alsaceMoselle);
@@ -9692,7 +9719,7 @@ status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders },
 
 // ── Fermetures réseau (26/09) — Kippour ou toute autre fermeture de tous les
 // magasins, gérées par Olivier depuis bilan-passage/import.html.
-// GET liste · POST {intitule, date_debut, nb_jours} ajout · POST {deleteId} suppression.
+// GET liste · POST {intitule, date_debut, nb_jours, pays?} ajout (pays vide ou TOUS = tous les pays) · POST {deleteId} suppression.
 if (url.pathname === '/fermetures-reseau') {
 const storeToken = request.headers.get('X-Store-Token');
 if (storeToken !== STORE_SECRET) return jsonError('Non autorisé', 401, corsHeaders);
@@ -9708,12 +9735,14 @@ await env.DB.prepare(`DELETE FROM fermetures_reseau WHERE id = ?`).bind(parseInt
 const intitule = String(body.intitule || '').trim().slice(0, 120);
 const dateDebut = String(body.date_debut || '').trim();
 const nbJours = parseInt(body.nb_jours, 10);
+let paysF = String(body.pays || '').trim().toUpperCase().slice(0, 40); if (paysF === 'TOUS') paysF = '';
 if (!intitule) return jsonError('Intitulé requis', 400, corsHeaders);
 if (!/^\d{4}-\d{2}-\d{2}$/.test(dateDebut)) return jsonError('Date de début invalide', 400, corsHeaders);
 if (!(nbJours >= 1 && nbJours <= 31)) return jsonError('Nombre de jours invalide (1 à 31)', 400, corsHeaders);
+await assurerColonnePaysFermetures(env);
 await env.DB.prepare(
-`INSERT INTO fermetures_reseau (intitule, date_debut, nb_jours, created_at) VALUES (?, ?, ?, ?)`
-).bind(intitule, dateDebut, nbJours, new Date().toISOString()).run();
+`INSERT INTO fermetures_reseau (intitule, date_debut, nb_jours, created_at, pays) VALUES (?, ?, ?, ?, ?)`
+).bind(intitule, dateDebut, nbJours, new Date().toISOString(), paysF).run();
 }
 }
 const fermetures = await getFermeturesReseau(env);
