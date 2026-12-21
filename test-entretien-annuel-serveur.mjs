@@ -193,3 +193,29 @@ console.log('Serveur entretien annuel : OK');
   await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' }); assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM ea_passe_manager').get().n, 0);
   console.log('Passé manager 2026 / arrivée en cours d\'année OK');
 }
+
+// 21/12 : moyenne avec l'objectif du manager, objectif minimum 220 000 € (blocage + dérogation d'Olivier)
+{
+  const SIG = 'data:image/png;base64,AAAA';
+  let e = await appel('equipe?code=1086&vue=ar', 'ALL'); const membresMag = e.equipe.filter(y => !y.manuel);
+  const man = membresMag.find(y => y.manager2027); assert.ok(man, 'un manager dans l\'équipe');
+  for (const y of membresMag) await appel('saisie', 'ALL', { code: '1086', matricule: y.matricule, parAr: true, objectif2027: y.matricule === man.matricule ? 200000 : 500000 });
+  e = await appel('equipe?code=1086&vue=ar', 'ALL'); const n = membresMag.length;
+  assert.equal(e.moyenne.valeur, Math.round((500000 * (n - 1) + 200000) / n));                                         // manager compris dans la moyenne
+  assert.equal(e.moyenne.minimum, 220000); assert.deepEqual(e.moyenne.sousMin.map(x => x.matricule), [man.matricule]);
+  assert.equal(e.moyenne.ok, false);
+  let x = await appel('valider', 'Ar1', { code: '1086', signatureAr: SIG }); assert.equal(x.status, 409);               // validation bloquée sous le minimum
+  assert.match(x.error, /minimum de 220000/);
+  x = await appel('derogation-demande', 'Ar1', { code: '1086', motif: 'Manager à mi-temps sur le site' }); assert.equal(x.ok, true);
+  x = await appel('valider', 'Ar1', { code: '1086', signatureAr: SIG }); assert.equal(x.status, 409);                  // demande en attente : toujours bloqué
+  await appel('derogation-decision', 'ALL', { code: '1086', accord: true });
+  x = await appel('valider', 'Ar1', { code: '1086', signatureAr: SIG }); assert.equal(x.ok, true);                     // dérogation d'Olivier : validation possible
+  await appel('rouvrir', 'ALL', { code: '1086' });
+  // un objectif relevé n'est plus sous le minimum ; une dégradation (2e personne sous le minimum) exige un nouvel accord
+  const autre = membresMag.find(y => y.matricule !== man.matricule && !(y.prorata && y.prorata.tauxPresence != null)) || membresMag.find(y => y.matricule !== man.matricule);
+  await appel('saisie', 'ALL', { code: '1086', matricule: autre.matricule, parAr: true, objectif2027: 10000 });
+  e = await appel('equipe?code=1086&vue=ar', 'ALL'); assert.equal(e.moyenne.sousMin.length, 2); assert.equal(e.moyenne.ok, false);
+  await appel('saisie', 'ALL', { code: '1086', matricule: autre.matricule, parAr: true, objectif2027: 500000 });
+  await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' });
+  console.log('Moyenne avec manager / objectif minimum OK');
+}
