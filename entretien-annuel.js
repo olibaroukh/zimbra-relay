@@ -33,6 +33,7 @@ async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_mutations (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT, maj_par TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_forcages (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
   // 21/12/2026 : personne passée manager en cours d'année 2026 (augmentation calculée avec le contrat collaborateur signé en janvier)
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_enveloppe_envois (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, envoye_le TEXT, envoye_par TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_passe_manager (matricule TEXT PRIMARY KEY, maj_le TEXT, maj_par TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_agenda_jours (mois TEXT NOT NULL, matricule TEXT NOT NULL, calendaires INTEGER NOT NULL, jours_json TEXT NOT NULL, maj_le TEXT, PRIMARY KEY (mois, matricule))').run();
 }
@@ -190,6 +191,32 @@ async function enveloppeAr(ctx, env, code, sauf) {
   });
   return { ar, plafond: ENVELOPPE_AR, utilise: Math.round(utilise * 100) / 100 };
 }
+
+// 21/12/2026 : suivi de l'envoi à la RH des montants pris sur l'enveloppe. L'enveloppe reste modifiable après la validation de l'équipe ;
+// « Clôturer » envoie à Olivier un mail avec ce qui est nouveau ou modifié depuis le dernier envoi (Olivier le transmet à sa RH).
+async function codesDeLAr(ctx, code) {
+  let mags = []; try { mags = await ctx.magasins(); } catch (e) { }
+  const ar = (mags.find(m => String(m.code) === String(code)) || {}).animateur || '';
+  const codes = new Set(mags.filter(m => ar && (m.animateur || '') === ar).map(m => String(m.code)));
+  codes.add(String(code));
+  return { ar, codes, mags };
+}
+const memeEnv = (a, b) => ((a && a.fixe) || 0) === ((b && b.fixe) || 0) && ((a && a.prime) || 0) === ((b && b.prime) || 0);
+// Pour chaque personne des magasins de l'AR : montant actuel, montant déjà envoyé, statut
+async function etatEnvoiEnveloppe(env, codes) {
+  const out = {}; let dernier = null;
+  const prev = {}; ((await env.DB.prepare('SELECT matricule, data_json, envoye_le FROM ea_enveloppe_envois').all()).results || []).forEach(x => { try { prev[x.matricule] = { ...JSON.parse(x.data_json), envoye_le: x.envoye_le }; } catch (e) { } });
+  ((await env.DB.prepare('SELECT code, matricule, data_json FROM ea_saisies').all()).results || []).forEach(x => {
+    if (!codes.has(String(x.code))) return;
+    let e = null; try { e = JSON.parse(x.data_json).enveloppe || null; } catch (er) { }
+    const p = prev[x.matricule] || null;
+    if (!e && !p) return;
+    out[x.matricule] = { code: x.code, cur: e ? { fixe: e.fixe || 0, prime: e.prime || 0, maj: e.maj || null, par: e.par || null } : null, prev: p ? { fixe: p.fixe || 0, prime: p.prime || 0, nom: p.nom || '', code: p.code || x.code, envoye_le: p.envoye_le } : null };
+    const o = out[x.matricule]; o.statut = memeEnv(o.cur, o.prev) ? 'envoye' : (o.prev ? (o.cur ? 'modifie' : 'retire') : 'a_envoyer');
+    if (p && p.envoye_le && (!dernier || p.envoye_le > dernier)) dernier = p.envoye_le;
+  });
+  return { personnes: out, dernierEnvoi: dernier, enAttente: Object.values(out).filter(o => o.statut !== 'envoye').length };
+}
 // Marges d'une personne : jamais au-delà du plafond de salaire ni de la prime d'objectif maximale (après son augmentation calculée) ; experts exclus
 function margesEnveloppe(l) {
   const c = l.calcul || {};
@@ -325,7 +352,7 @@ export async function traiterEntretienAnnuel(ctx) {
     if (chemin === 'reinitialiser' && request.method === 'POST') {
       const b = await request.json();
       if (b.confirmation !== 'EFFACER') return rep({ ok: false, error: 'Confirmation manquante' }, 400);
-      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot', 'ea_options_magasin', 'ea_mutations', 'ea_forcages', 'ea_mouvements', 'ea_passe_manager']) await env.DB.prepare('DELETE FROM ' + t).run();
+      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot', 'ea_options_magasin', 'ea_mutations', 'ea_forcages', 'ea_mouvements', 'ea_passe_manager', 'ea_enveloppe_envois']) await env.DB.prepare('DELETE FROM ' + t).run();
       return rep({ ok: true });
     }
 
@@ -346,7 +373,8 @@ export async function traiterEntretienAnnuel(ctx) {
       ((await env.DB.prepare('SELECT matricule, data_json, statut FROM ea_saisies').all()).results || []).forEach(x => { try { const d = JSON.parse(x.data_json); if (d.enveloppe) envs[x.matricule] = d.enveloppe; sais[x.matricule] = { objectif2027: d.objectif2027 == null ? null : d.objectif2027, absent: !!d.absent, statut: x.statut }; } catch (er) { } });
       const vals = {};
       ((await env.DB.prepare('SELECT code FROM ea_validations').all()).results || []).forEach(x => { vals[String(x.code)] = true; });
-      r.lignes.forEach(l => { if (envs[l.matricule]) l.enveloppe = envs[l.matricule]; l.saisieExport = Object.assign({ objectif2027: null, absent: false, statut: null }, sais[l.matricule] || {}, { valide: !!(l.codes || []).some(c => vals[String(c)]) }); });
+      const toutes = new Set(r.lignes.flatMap(l => (l.codes || []).map(String))); const envoiTous = (await etatEnvoiEnveloppe(env, toutes)).personnes;
+      r.lignes.forEach(l => { if (envoiTous[l.matricule]) l.envoiRh = envoiTous[l.matricule].statut; if (envs[l.matricule]) l.enveloppe = envs[l.matricule]; l.saisieExport = Object.assign({ objectif2027: null, absent: false, statut: null }, sais[l.matricule] || {}, { valide: !!(l.codes || []).some(c => vals[String(c)]) }); });
       return rep(r);
     }
 
@@ -360,6 +388,7 @@ export async function traiterEntretienAnnuel(ctx) {
       ((await env.DB.prepare('SELECT matricule, data_json, statut, maj_le FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = { ...JSON.parse(x.data_json), statut: x.statut, maj: x.maj_le }; } catch (e) { } });
       const val = await env.DB.prepare('SELECT signature_ar, maj_le FROM ea_validations WHERE code = ?').bind(code).first();
       const vueManager = url.searchParams.get('vue') === 'manager'; // le manager ne voit pas sa propre fiche : elle est traitée avec l'AR (ou Olivier)
+      const envoiEq = vueManager ? {} : (await etatEnvoiEnveloppe(env, (await codesDeLAr(ctx, code)).codes)).personnes;
       const equipe = (await membres(env, r, code)).filter(l => !(vueManager && l.manager2027)).map(l => {
         const c = l.calcul || {}, ap = l.resultats || {};
         const nouveau = (!l.entree && !l.manuel) || (l.entree && String(l.entree).slice(0, 10) > PARAMS_ENTREE_MAX);
@@ -378,10 +407,11 @@ export async function traiterEntretienAnnuel(ctx) {
           mutation: l.mutation || null,
           forcage: c.forcage ? (estAdmin ? { ...c.forcage, calculeAvant: c.calculeAvantForcage || null } : { actif: true }) : null,
           enveloppeMarges: vueManager ? null : margesEnveloppe(l),
+          enveloppeStatut: vueManager || !envoiEq[l.matricule] ? null : envoiEq[l.matricule].statut,
           saisie: saisies[l.matricule] || null,
         };
       });
-      return rep({ ok: true, code, mois: r.mois, projection: r.projection, options: ((await env.DB.prepare('SELECT proratise_taille, proratise_presence FROM ea_options_magasin WHERE code = ?').bind(code).first()) || {}), equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : await enveloppeAr(ctx, env, code), validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, swot: await (async () => { const x = await env.DB.prepare('SELECT data_json, maj_le FROM ea_swot WHERE code = ?').bind(code).first(); let d = {}; try { d = x ? JSON.parse(x.data_json) : {}; } catch (e) { } return { s: d.s || '', w: d.w || '', o: d.o || '', t: d.t || '', rx: d.rx || '', rs: d.rs || '', rt: d.rt || '', ri: d.ri || '', envois: d.envois || {}, maj: x ? x.maj_le : null }; })(), moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null,
+      return rep({ ok: true, code, mois: r.mois, projection: r.projection, options: ((await env.DB.prepare('SELECT proratise_taille, proratise_presence FROM ea_options_magasin WHERE code = ?').bind(code).first()) || {}), equipe, cibles: r.cibles, vue: vueManager ? 'manager' : 'ar', enveloppe: vueManager ? null : { ...(await enveloppeAr(ctx, env, code)), enAttenteRh: Object.values(envoiEq).filter(o => o.statut !== 'envoye').length, dernierEnvoiRh: Object.values(envoiEq).reduce((a, o) => o.prev && o.prev.envoye_le && (!a || o.prev.envoye_le > a) ? o.prev.envoye_le : a, null) }, validation: { valide: !!val, signatureAr: val ? val.signature_ar : null, maj: val ? val.maj_le : null }, swot: await (async () => { const x = await env.DB.prepare('SELECT data_json, maj_le FROM ea_swot WHERE code = ?').bind(code).first(); let d = {}; try { d = x ? JSON.parse(x.data_json) : {}; } catch (e) { } return { s: d.s || '', w: d.w || '', o: d.o || '', t: d.t || '', rx: d.rx || '', rs: d.rs || '', rt: d.rt || '', ri: d.ri || '', envois: d.envois || {}, maj: x ? x.maj_le : null }; })(), moyenne: await moyenneEquipe(env, r, code), magasin2027: await (async () => { const x = await env.DB.prepare('SELECT objectif FROM ea_obj_mag2027 WHERE code = ?').bind(String(code).replace(/^0+(?=\d)/, '').toUpperCase()).first(); const o = x ? Number(x.objectif) : null; return { objectif: o, facteur: o == null ? null : Math.min(1, o / 1100000) }; })(), signatureOlivier: ((await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'signature_olivier'").first()) || {}).valeur || null,
         // Magasins de Vanessa (franchises) : l'AR signe à la fois pour elle et à la place d'Olivier sur les contrats manager
         signeParAr: FRANCHISES_INCLUSES.includes(String(code).trim()) });
     }
@@ -441,9 +471,51 @@ export async function traiterEntretienAnnuel(ctx) {
       if (env0.utilise + fixe + prime > ENVELOPPE_AR + 0.005) return rep({ ok: false, error: 'Enveloppe dépassée : ' + Math.round((ENVELOPPE_AR - env0.utilise) * 100) / 100 + ' € disponibles au maximum pour cette personne (enveloppe de ' + ENVELOPPE_AR + ' € par animateur réseau)' }, 409);
       const ex = await env.DB.prepare('SELECT data_json, statut FROM ea_saisies WHERE code = ? AND matricule = ?').bind(code, m).first();
       let d = {}; try { d = ex ? JSON.parse(ex.data_json) : {}; } catch (e) { }
-      d.enveloppe = fixe > 0 || prime > 0 ? { fixe, prime } : null;
+      d.enveloppe = fixe > 0 || prime > 0 ? { fixe, prime, maj: new Date().toISOString(), par: estAdmin ? 'Olivier' : String(ar) } : null;
       await env.DB.prepare('INSERT INTO ea_saisies (code, matricule, data_json, statut, maj_le) VALUES (?, ?, ?, ?, ?) ON CONFLICT(code, matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le').bind(code, m, JSON.stringify(d), ex ? ex.statut : 'brouillon', new Date().toISOString()).run();
       return rep({ ok: true, enveloppe: await enveloppeAr(ctx, env, code) });
+    }
+
+
+    // Clôture de l'enveloppe : mail à Olivier (qui le transmet à la RH) avec ce qui est nouveau / modifié / retiré depuis le dernier envoi. Autorisé après la validation de l'équipe ; l'AR peut rouvrir et renvoyer.
+    if (chemin === 'enveloppe-cloture' && request.method === 'POST') {
+      if (estManager) return rep({ ok: false, error: 'Réservé à l\'animateur réseau.' }, 403);
+      const b = await request.json(), code = txt(b.code, 20);
+      if (!code) return rep({ ok: false, error: 'Code magasin manquant' }, 400);
+      if (!ctx.envoyerMailSimple || !ctx.emailOlivier) return rep({ ok: false, error: 'Envoi de mail indisponible' }, 503);
+      const { ar: nomAr, codes, mags } = await codesDeLAr(ctx, code);
+      const etat = await etatEnvoiEnveloppe(env, codes);
+      const aEnvoyer = Object.entries(etat.personnes).filter(([m, o]) => o.statut !== 'envoye');
+      if (!aEnvoyer.length) return rep({ ok: false, error: 'Rien de nouveau à envoyer : tout a déjà été transmis' }, 409);
+      const r = await calculReseau(ctx, env);
+      if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
+      const cache = {}, esc = v => String(v == null ? '' : v).replace(/[<>&]/g, ''), eur = v => v == null ? '—' : (Math.round(v * 100) / 100).toLocaleString('fr-FR') + ' €';
+      const lignes = [];
+      for (const [m, o] of aEnvoyer) {
+        const cd = String(o.code);
+        if (!cache[cd]) cache[cd] = await membres(env, r, cd);
+        const l = cache[cd].find(x => String(x.matricule) === m);
+        const mag = mags.find(x => String(x.code) === cd) || {};
+        const c = (l && l.calcul) || {}, sal = l && l.salaire ? l.salaire : {};
+        const fixe = o.cur ? o.cur.fixe : 0, prime = o.cur ? o.cur.prime : 0;
+        const nom = l ? ((l.prenom || '') + ' ' + (l.nom || '')).trim() : (o.prev && o.prev.nom) || ('matricule ' + m);
+        const base39 = c.nouveauSalaire39, basePrime = c.nouvellePrimeObj;
+        lignes.push({ m, nom, mag: mag.libelle || cd, statut: o.statut, fixe, prime, ancien: sal.salaire39 == null ? null : sal.salaire39,
+          nouveau: base39 == null ? null : Math.round((base39 + fixe) * 100) / 100, nouvellePrime: basePrime == null ? null : Math.round((basePrime + prime) * 100) / 100, avant: o.prev ? o.prev.fixe + o.prev.prime : 0 });
+      }
+      const lib = { a_envoyer: 'Nouveau', modifie: 'Modifié', retire: 'Retiré' };
+      const tr = lignes.map(x => '<tr><td>' + esc(x.mag) + '</td><td>' + esc(x.nom) + '</td><td>' + esc(x.m) + '</td><td>' + lib[x.statut] + '</td><td align="right">' + eur(x.ancien) + '</td><td align="right">' + eur(x.fixe) + '</td><td align="right">' + eur(x.prime) + '</td><td align="right"><b>' + eur(x.nouveau) + '</b></td><td align="right"><b>' + eur(x.nouvellePrime) + '</b></td></tr>').join('');
+      const corps = '<p>L\'animateur réseau <b>' + esc(estAdmin ? (nomAr || 'Olivier') : ar) + '</b> a utilisé son enveloppe de ' + ENVELOPPE_AR + ' € (augmentations discrétionnaires, en plus des augmentations calculées). À transmettre à la RH pour la saisie des salaires.</p>'
+        + '<table border="1" cellpadding="4" cellspacing="0" style="border-collapse:collapse;font-size:13px;"><tr style="background:#eee;"><th>Magasin</th><th>Personne</th><th>Matricule</th><th>Statut</th><th>Salaire actuel (39 h)</th><th>Enveloppe : fixe / mois</th><th>Enveloppe : prime d\'objectif / mois</th><th>Nouveau salaire (39 h) avec enveloppe</th><th>Nouvelle prime d\'objectif avec enveloppe</th></tr>' + tr + '</table>'
+        + '<p style="font-size:12px;">« Modifié » ou « Retiré » : annule et remplace le montant envoyé précédemment (en cas de changement après un premier envoi). Montants bruts mensuels, base 39 h ; le salaire au temps de travail réel est dans l\'export Excel de l\'entretien annuel.</p>';
+      await ctx.envoyerMailSimple({ to: ctx.emailOlivier, subject: 'Entretien annuel — enveloppe ' + (estAdmin ? (nomAr || 'AR') : ar) + ' : ' + lignes.length + ' salaire(s) à saisir', bodyHtml: corps });
+      const maj = new Date().toISOString();
+      for (const [m, o] of aEnvoyer) {
+        const x = lignes.find(y => y.m === m);
+        if (o.cur) await env.DB.prepare('INSERT INTO ea_enveloppe_envois (matricule, data_json, envoye_le, envoye_par) VALUES (?, ?, ?, ?) ON CONFLICT(matricule) DO UPDATE SET data_json = excluded.data_json, envoye_le = excluded.envoye_le, envoye_par = excluded.envoye_par').bind(m, JSON.stringify({ fixe: o.cur.fixe, prime: o.cur.prime, nom: x.nom, code: o.code }), maj, estAdmin ? 'Olivier' : String(ar)).run();
+        else await env.DB.prepare('DELETE FROM ea_enveloppe_envois WHERE matricule = ?').bind(m).run();
+      }
+      return rep({ ok: true, nb: lignes.length, envoyeLe: maj });
     }
 
     // Envoi du contrat signé (PDF fabriqué par la page) au magasin et à l'animateur réseau : équipe validée + entretien signé obligatoires
