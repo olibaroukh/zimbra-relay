@@ -3,7 +3,7 @@
 // Accès (4/12/2026) : Olivier (session « ALL ») et les animateurs réseau pour les magasins de leur périmètre ; imports et calcul réseau = Olivier seul. Le manager ne voit jamais un salaire.
 // Données : table D1 ea_salaires (une ligne par matricule, remplacée à chaque import).
 
-import { calculer, POSTE_EXCEL, PARAMS, REGLAGES_DEFAUT, presenceEtAbsences } from './entretien-annuel-calcul.js';
+import { calculer, POSTE_EXCEL, PARAMS, REGLAGES_DEFAUT, presenceEtAbsences, familleDe } from './entretien-annuel-calcul.js';
 import { resultatsPersonne, CIBLES } from './entretien-annuel-criteres.js';
 
 const PARAMS_ENTREE_MAX = PARAMS.entreeMax;
@@ -31,6 +31,8 @@ async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_options_magasin (code TEXT PRIMARY KEY, proratise_taille INTEGER NOT NULL DEFAULT 0, proratise_presence INTEGER NOT NULL DEFAULT 0, maj_le TEXT, maj_par TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_mutations (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT, maj_par TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_forcages (matricule TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
+  // 21/12/2026 : personne passée manager en cours d'année 2026 (augmentation calculée avec le contrat collaborateur signé en janvier)
+  await db.prepare('CREATE TABLE IF NOT EXISTS ea_passe_manager (matricule TEXT PRIMARY KEY, maj_le TEXT, maj_par TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_agenda_jours (mois TEXT NOT NULL, matricule TEXT NOT NULL, calendaires INTEGER NOT NULL, jours_json TEXT NOT NULL, maj_le TEXT, PRIMARY KEY (mois, matricule))').run();
 }
 
@@ -84,6 +86,7 @@ async function calculReseau(ctx, env) {
   const options = {}; ((await env.DB.prepare('SELECT code, proratise_taille, proratise_presence FROM ea_options_magasin').all()).results || []).forEach(x => { options[String(x.code).trim().replace(/^0+(?=\d)/, '')] = { taille: !!x.proratise_taille, presence: !!x.proratise_presence }; });
   const mutations = {}; ((await env.DB.prepare('SELECT matricule, data_json FROM ea_mutations').all()).results || []).forEach(x => { try { const d = JSON.parse(x.data_json); if (d && Array.isArray(d.lignes) && d.lignes.length) mutations[x.matricule] = d.lignes; } catch (e) { } });
   const forcages = {}; ((await env.DB.prepare('SELECT matricule, data_json, maj_le FROM ea_forcages').all()).results || []).forEach(x => { try { forcages[x.matricule] = { ...JSON.parse(x.data_json), maj: x.maj_le }; } catch (e) { } });
+  const passes = {}; ((await env.DB.prepare('SELECT matricule FROM ea_passe_manager').all()).results || []).forEach(x => { passes[x.matricule] = true; });
   const agenda = {}, moisAgenda = new Set();
   ((await env.DB.prepare("SELECT mois, matricule, calendaires, jours_json FROM ea_agenda_jours WHERE mois >= ? AND mois <= ?").bind(String(res.annee || CIBLES.annee) + '-01', String(res.annee || CIBLES.annee) + '-12').all()).results || []).forEach(x => {
     try { (agenda[x.matricule] = agenda[x.matricule] || []).push({ mois: x.mois, calendaires: x.calendaires, jours: JSON.parse(x.jours_json) }); moisAgenda.add(x.mois); } catch (e) { }
@@ -99,7 +102,9 @@ async function calculReseau(ctx, env) {
     let mutLignes = mutations[cleM] ? mutations[cleM].map(l => ({ code: String(l.code), mois: Number(l.mois) })) : null, mutOpts = null;
     if (mutLignes && code && !mutLignes.some(l => l.code === String(code))) mutLignes.push({ code: String(code), mois: Math.max(1, Math.round((12 - mutLignes.reduce((t, l) => t + l.mois, 0)) * 10) / 10) });
     if (mutLignes) { mutOpts = mutLignes.map(l => ({ mag: (res.magasins || {})[l.code], mois: l.mois })).filter(x => x.mag); if (mutOpts.length < 2) mutOpts = null; }
-    const r = resultatsPersonne({ poste: p.poste, stats: p.stats }, mag, { facteurCA, proratiseTaille: !!opt.taille, proratisePresence: !!opt.presence, tauxPresence: pa.tauxPresence, mutations: mutOpts });
+    // Passé manager en 2026 : résultats et montant calculés comme un opticien / vendeur (contrat collaborateur signé en janvier) ; le plafond de salaire reste celui du poste actuel
+    const posteEff = p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, passeMgr = !!passes[cleM] && familleDe(posteEff) === 'manager';
+    const r = resultatsPersonne({ poste: passeMgr ? 'opticien/vendeur' : p.poste, stats: p.stats }, mag, { facteurCA, proratiseTaille: !!opt.taille, proratisePresence: !!opt.presence, tauxPresence: pa.tauxPresence, mutations: mutOpts });
     r.tauxAbsence = pa.tauxAbsence; r.absenceRetenue = pa.absenceRetenue;
     if (forcages[cleM]) r.forcage = forcages[cleM];
     if (code && nbObj[code] != null) r.nbObjectifs = nbObj[code]; // tableau d'Olivier : prioritaire sur le décompte automatique
@@ -111,7 +116,7 @@ async function calculReseau(ctx, env) {
       if (cp.c.caMagasin != null && cp.c.caMagasin !== '' && Number.isFinite(vm) && cp.m.caMagasin) { r.caMagasin = vm; r.caMagasinAtteint = !!(r.objectifMagasin && vm >= r.objectifMagasin); corrige.push('caMagasin'); }
     }
     r.corrige = corrige;
-    const c = calculer({ poste: p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
+    const c = calculer({ poste: posteEff, famille: passeMgr ? 'collab' : undefined, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
     // Prime de salaire expert : 500 € calculés automatiquement (on ne connaît pas l'historique) ; l'AR peut saisir le montant réellement dû
     // (ex. 600 € si 500 € touchés l'an dernier, +100 € par an, plafond 1000 €). Au contrat : toujours le montant à verser + 100 € (600 € en automatique, 700 € dans l'exemple).
     // Ne concerne pas les primes exceptionnelles, indépendantes.
@@ -124,7 +129,7 @@ async function calculReseau(ctx, env) {
     }
     if (!s) c.alertes.push('Absent(e) du tableau de salaires');
     if (codes.length > 1) c.alertes.push('Plusieurs magasins (' + codes.join(', ') + ') : résultats du magasin ' + code);
-    lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, agenda: pa, mutation: mutLignes, options: opt, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj, cumulPrimes: s.cumulPrimes == null ? null : s.cumulPrimes, joursAbsenceRh: s.joursAbsenceRh == null ? null : s.joursAbsenceRh } : null });
+    lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, agenda: pa, mutation: mutLignes, options: opt, passeManager: passeMgr, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj, cumulPrimes: s.cumulPrimes == null ? null : s.cumulPrimes, joursAbsenceRh: s.joursAbsenceRh == null ? null : s.joursAbsenceRh } : null });
   }
   const sansRh = Object.values(sal).filter(s => !vus.has(s.matricule)).map(s => ({ matricule: s.matricule, nom: s.nom, prenom: s.prenom, magasin: s.magasin }));
   return { ok: true, reglages: regl, moisAgenda: [...moisAgenda].sort(), succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh };
@@ -313,7 +318,7 @@ export async function traiterEntretienAnnuel(ctx) {
     if (chemin === 'reinitialiser' && request.method === 'POST') {
       const b = await request.json();
       if (b.confirmation !== 'EFFACER') return rep({ ok: false, error: 'Confirmation manquante' }, 400);
-      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot', 'ea_options_magasin', 'ea_mutations', 'ea_forcages', 'ea_mouvements']) await env.DB.prepare('DELETE FROM ' + t).run();
+      for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot', 'ea_options_magasin', 'ea_mutations', 'ea_forcages', 'ea_mouvements', 'ea_passe_manager']) await env.DB.prepare('DELETE FROM ' + t).run();
       return rep({ ok: true });
     }
 
@@ -355,8 +360,9 @@ export async function traiterEntretienAnnuel(ctx) {
           matricule: l.matricule, nom: l.nom, prenom: l.prenom, poste: l.poste, entree: l.entree, nouveau,
           manager: String(l.poste || '').toLowerCase().includes('manager'),
           resultats: { caPersoAtteint: ap.caPersoAtteint, caMagasinAtteint: ap.caMagasinAtteint, statsOk: ap.statsOk, statsTotal: ap.statsTotal, criteres: ap.criteres, objectifPerso: ap.objectifPerso, objectifProrata: ap.objectifProrata, origine: ap.origine || null, corrige: ap.corrige || [], caPerso: ap.caPerso, caMagasin: ap.caMagasin, objectifMagasin: ap.objectifMagasin, mystere: ap.mystere, projete: ap.projete },
-          augmentation: (nouveau || l.manuel) ? null : { montant: c.montant || 0, fixe: c.augFixeTpsTravail || 0, primeObj: c.augPrime || 0, expertCas2: !!c.expertCas2Bloque, motifs: [c.excedentFixe > 0 && !c.salaireDejaPlafond ? 'salaire' : null, c.excedentPrime > 0 ? 'prime' : null, c.salaireDejaPlafond ? 'expert' : null].filter(Boolean), primeExpert: c.primeExpert || 0, primeExpertAuto: c.primeExpertAuto || 0, primeExpertContrat: c.primeExpertContrat || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
-          gratifications: (nouveau || l.manuel) ? null : gratifications(String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
+          augmentation: ((nouveau && !c.forcage) || l.manuel) ? null : { montant: c.montant || 0, fixe: c.augFixeTpsTravail || 0, primeObj: c.augPrime || 0, expertCas2: !!c.expertCas2Bloque, motifs: [c.excedentFixe > 0 && !c.salaireDejaPlafond ? 'salaire' : null, c.excedentPrime > 0 ? 'prime' : null, c.salaireDejaPlafond ? 'expert' : null].filter(Boolean), primeExpert: c.primeExpert || 0, primeExpertAuto: c.primeExpertAuto || 0, primeExpertContrat: c.primeExpertContrat || 0, primeSupplementaire: c.primeSupplementaire || 0, primeManagerCA: c.primeManagerCA || 0 },
+          gratifications: (nouveau || l.manuel) ? null : gratifications(!l.passeManager && String(l.poste || '').toLowerCase().includes('manager'), ap, c.cas),
+          passeManager: !!l.passeManager,
           salaireAr: vueManager || !l.salaire ? null : { heures: l.salaire.heures, salaire39: l.salaire.salaire39, primeObj: l.salaire.primeObj, cumulPrimes: l.salaire.cumulPrimes == null ? null : l.salaire.cumulPrimes, joursAbsenceRh: l.salaire.joursAbsenceRh == null ? null : l.salaire.joursAbsenceRh, nouveauSalaire39: c.nouveauSalaire39, nouvellePrimeObj: c.nouvellePrimeObj, plafond: c.plafond, salaireDejaPlafond: !!c.salaireDejaPlafond, primeDejaPlafond: !!c.primeDejaPlafond, alertes: c.alertes || [] },
           ajoute: !!l.ajoute, manuel: !!l.manuel,
           manager2027: !!l.manager2027, mouvement: l.mouvement ? { contrat2027: l.mouvement.contrat2027 || null, nouveauCode: l.mouvement.nouveauCode || null } : null, arriveDe: l.arriveDe || null,
@@ -393,6 +399,22 @@ export async function traiterEntretienAnnuel(ctx) {
       if (!contrat && !nouveauCode) await env.DB.prepare('DELETE FROM ea_mouvements WHERE matricule = ?').bind(m).run();
       else await env.DB.prepare('INSERT INTO ea_mouvements (matricule, data_json, maj_le, maj_par) VALUES (?, ?, ?, ?) ON CONFLICT(matricule) DO UPDATE SET data_json = excluded.data_json, maj_le = excluded.maj_le, maj_par = excluded.maj_par').bind(m, JSON.stringify({ contrat2027: contrat, nouveauCode, deCode }), new Date().toISOString(), String(ar)).run();
       return rep({ ok: true });
+    }
+
+    // Passé manager en cours d'année 2026 : la personne a signé un contrat collaborateur en janvier, son augmentation se calcule donc comme celle d'un opticien
+    // (contrat 2027 manager inchangé). Réservé à l'animateur réseau et à Olivier.
+    if (chemin === 'passe-manager' && request.method === 'POST') {
+      const b = await request.json(), code = txt(b.code, 20), m = mat(b.matricule);
+      if (!code || !m) return rep({ ok: false, error: 'Paramètres manquants' }, 400);
+      if (estManager) return rep({ ok: false, error: 'Réservé à l\'animateur réseau et à Olivier' }, 403);
+      const r = await calculReseau(ctx, env); if (r.erreur) return rep({ ok: false, error: r.erreur }, 500);
+      const l = (await membres(env, r, code)).find(x => mat(x.matricule) === m);
+      if (!l) return rep({ ok: false, error: 'Personne hors de cette équipe' }, 404);
+      if (b.actif) {
+        if (!(familleDe(l.poste) === 'manager')) return rep({ ok: false, error: 'Case réservée aux personnes dont le poste est Manager' }, 400);
+        await env.DB.prepare('INSERT INTO ea_passe_manager (matricule, maj_le, maj_par) VALUES (?, ?, ?) ON CONFLICT(matricule) DO UPDATE SET maj_le = excluded.maj_le, maj_par = excluded.maj_par').bind(m, new Date().toISOString(), txt(ar, 80)).run();
+      } else await env.DB.prepare('DELETE FROM ea_passe_manager WHERE matricule = ?').bind(m).run();
+      return rep({ ok: true, actif: !!b.actif });
     }
 
     if (chemin === 'enveloppe' && request.method === 'POST') {

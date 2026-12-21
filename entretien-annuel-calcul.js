@@ -76,7 +76,8 @@ export function plafondDe(poste, params = PARAMS) { const p = params.plafonds[es
 //              primeObj (prime d'objectif actuelle), salaireTpsTravail (salaire actuel au temps de travail) }
 // res : { caPersoAtteint, caMagasinAtteint, statsOk (nb de critères atteints), mystere (/100 ou null), caEncaisseTTC (manager) }
 export function calculer(personne, res, params = PARAMS) {
-  const famille = familleDe(personne.poste), alertes = [];
+  // personne.famille : famille de contrat 2026 imposée (ex. passé manager en cours d'année : on calcule avec le contrat collaborateur signé en janvier)
+  const famille = personne.famille === 'collab' || personne.famille === 'manager' ? personne.famille : familleDe(personne.poste), alertes = [];
   const sortie = {
     famille, eligible: true, motifNonEligible: null, cas: null, detail: [],
     montant: 0, augFixe39: 0, augFixeTpsTravail: 0, augPrime: 0,
@@ -84,6 +85,7 @@ export function calculer(personne, res, params = PARAMS) {
     nouveauSalaireTpsTravail: personne.salaireTpsTravail == null ? null : personne.salaireTpsTravail,
     nouvellePrimeObj: personne.primeObj == null ? null : personne.primeObj,
     plafond: plafondDe(personne.poste, params), excedentFixe: 0, excedentPrime: 0, primeSupplementaire: 0,
+    contratSigne2026: personne.famille === 'collab' ? 'collaborateur' : null,
     primeExpert: 0, primeManagerCA: 0, primeExcFixe: 0, primeExcPrime: 0, nbObjectifs: null, salaireDejaPlafond: false, primeDejaPlafond: false, alertes,
   };
 
@@ -91,6 +93,8 @@ export function calculer(personne, res, params = PARAMS) {
     sortie.eligible = false; sortie.motifNonEligible = 'Entré(e) après janvier ' + params.anneeContrat + ' : pas de contrat, pas d\'augmentation';
     return sortie;
   }
+
+  if (personne.famille === 'collab' && familleDe(personne.poste) === 'manager') alertes.push('Passé(e) manager en 2026 : augmentation calculée avec le contrat collaborateur (opticien) signé en janvier 2026');
 
   // --- Montant de l'augmentation ---
   if (famille === 'collab') {

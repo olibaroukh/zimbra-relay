@@ -131,6 +131,7 @@ console.log('Serveur entretien annuel : OK');
   const rp = await traiterEntretienAnnuel({ ...ctxM, url: urlP, request: new Request(urlP, { method: 'POST', headers: { 'X-Store-Token': 'S', 'X-AR-Session': 'PERIMEE', 'X-Magasin-Session': 'TOK1086', 'Content-Type': 'application/json' }, body: '{}' }) });
   assert.equal(rp.status, 401);
   assert.equal((await appelM('mouvement', { code: '1086', matricule: '300', contrat2027: 'manager' })).status, 403);   // changements de janvier 2027 : AR / Olivier seulement
+  assert.equal((await appelM('passe-manager', { code: '1086', matricule: '300', actif: true })).status, 403);          // « passé manager en 2026 » : AR / Olivier seulement
   console.log('Accès manager OK');
 }
 
@@ -161,4 +162,34 @@ console.log('Serveur entretien annuel : OK');
   e = await appel('equipe?code=1086&vue=ar', 'ALL'); assert.ok(e.equipe.some(y => y.matricule === '300'));
   e = await appel('equipe?code=1000&vue=ar', 'ALL'); assert.ok(!e.equipe.some(y => y.matricule === '300'));
   console.log('Mouvements janvier 2027 OK');
+}
+
+// 21/12 : « passé manager en 2026 » (calcul collaborateur) et forçage d'une personne arrivée en cours d'année
+{
+  personnes[500] = { matricule: '500', nom: 'PROMU', prenom: 'Eva', poste: 'Manager', entree: '2018-01-01', codes: ['1086'], stats: { obj: 200000, ca: 230000 } };
+  personnes[600] = { matricule: '600', nom: 'ARRIVEE', prenom: 'Noa', poste: 'Opticien/Vendeur', entree: '2026-06-01', codes: ['1086'], stats: { obj: 200000, ca: 90000 } };
+  await appel('salaires-import', 'ALL', { source: 'succursales', lignes: ['500', '600'].map(m => ({ matricule: m, nom: 'N' + m, prenom: 'P', magasin: 'NANTES', poste: m === '500' ? 'MANAGER' : 'OPT', heures: 39, salaire39: 3000, salaireTps: 3000, primeObj: 100 })) });
+  let x = await appel('calcul', 'ALL'); let l = x.lignes.find(y => y.matricule === '500');
+  assert.equal(l.calcul.famille, 'manager'); ok(l.calcul.montant, 40); assert.equal(l.passeManager, false);          // calculé comme un manager : CA magasin non atteint → cas 2, CA personnel seul = 40 €
+  assert.equal((await appel('passe-manager', 'Ar1', { code: '1086', matricule: '300', actif: true })).status, 400);   // réservé aux postes Manager
+  assert.equal((await appel('passe-manager', 'Ar1', { code: '1000', matricule: '500', actif: true })).status, 404);   // hors équipe
+  x = await appel('passe-manager', 'Ar1', { code: '1086', matricule: '500', actif: true }); assert.equal(x.ok, true);
+  x = await appel('calcul', 'ALL'); l = x.lignes.find(y => y.matricule === '500');
+  assert.equal(l.passeManager, true); assert.equal(l.calcul.famille, 'collab'); assert.equal(l.calcul.cas, 1); ok(l.calcul.montant, 150); ok(l.calcul.plafond, 4000); assert.equal(l.calcul.primeManagerCA, 0);
+  assert.ok(l.calcul.alertes.some(a => /Passé\(e\) manager en 2026/.test(a)));
+  let e = await appel('equipe?code=1086&vue=ar', 'ALL'); let z = e.equipe.find(y => y.matricule === '500');
+  assert.equal(z.passeManager, true); assert.equal(z.manager, true); assert.equal(z.manager2027, true);          // reste le manager du magasin, contrat 2027 manager
+  assert.equal(z.gratifications.labelCas1, "Cas 1 : l'objectif de CA personnel est réalisé"); ok(z.augmentation.montant, 150);
+  await appel('passe-manager', 'ALL', { code: '1086', matricule: '500', actif: false });
+  x = await appel('calcul', 'ALL'); ok(x.lignes.find(y => y.matricule === '500').calcul.montant, 40);
+  // arrivée en cours d'année : pas d'augmentation, mais Olivier peut forcer un montant
+  e = await appel('equipe?code=1086&vue=manager', 'Ar1'); z = e.equipe.find(y => y.matricule === '600'); assert.equal(z.nouveau, true); assert.equal(z.augmentation, null);
+  x = await appel('calcul', 'ALL'); l = x.lignes.find(y => y.matricule === '600'); assert.equal(l.calcul.eligible, false);
+  x = await appel('forcage', 'ALL', { matricule: '600', fixe: 30, prime: 10, motif: 'Arrivé en mars avec reprise d\'ancienneté' }); assert.equal(x.ok, true);
+  x = await appel('calcul', 'ALL'); l = x.lignes.find(y => y.matricule === '600'); assert.equal(l.calcul.eligible, true); ok(l.calcul.montant, 40);
+  e = await appel('equipe?code=1086&vue=manager', 'Ar1'); z = e.equipe.find(y => y.matricule === '600'); assert.deepEqual(z.forcage, { actif: true }); ok(z.augmentation.montant, 40);
+  // remise à zéro des tests
+  await appel('passe-manager', 'ALL', { code: '1086', matricule: '500', actif: true });
+  await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' }); assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM ea_passe_manager').get().n, 0);
+  console.log('Passé manager 2026 / arrivée en cours d\'année OK');
 }
