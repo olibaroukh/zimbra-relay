@@ -22,6 +22,7 @@ async function schema(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_validations (code TEXT PRIMARY KEY, signature_ar TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_ajouts (code TEXT NOT NULL, matricule TEXT NOT NULL, data_json TEXT NOT NULL, maj_le TEXT, PRIMARY KEY (code, matricule))').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_derogations (code TEXT PRIMARY KEY, statut TEXT NOT NULL, moyenne REAL, motif TEXT, demande_par TEXT, maj_le TEXT)').run();
+  try { await db.prepare('ALTER TABLE ea_derogations ADD COLUMN sous_min INTEGER').run(); } catch (e) { /* colonne déjà là */ }   // 21/12 : nombre de personnes sous l'objectif minimum couvertes par l'accord
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_obj_mag2027 (code TEXT PRIMARY KEY, objectif REAL NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_swot (code TEXT PRIMARY KEY, data_json TEXT NOT NULL, maj_le TEXT)').run();
   await db.prepare('CREATE TABLE IF NOT EXISTS ea_reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL, maj_le TEXT)').run();
@@ -42,7 +43,7 @@ export async function lireReglages(env) {
   try { const x = await env.DB.prepare("SELECT valeur FROM ea_reglages WHERE cle = 'reglages'").first(); if (x) sauve = JSON.parse(x.valeur) || {}; } catch (e) { }
   const nb = (v, d, min, max) => { const n = Number(v); return Number.isFinite(n) && n >= min && n <= max ? n : d; };
   const types = Array.isArray(sauve.typesAbsence) ? [...new Set(sauve.typesAbsence.map(t => txt(t, 80)).filter(Boolean))].slice(0, 60) : REGLAGES_DEFAUT.typesAbsence;
-  return { seuilMoyenne: nb(sauve.seuilMoyenne, REGLAGES_DEFAUT.seuilMoyenne, 0, 5e6), seuilAbsenceJours: nb(sauve.seuilAbsenceJours, REGLAGES_DEFAUT.seuilAbsenceJours, 0, 366), seuilEcoleJours: nb(sauve.seuilEcoleJours, REGLAGES_DEFAUT.seuilEcoleJours, 0, 366), typesAbsence: types };
+  return { objectifMinimum: nb(sauve.objectifMinimum, REGLAGES_DEFAUT.objectifMinimum, 0, 5e6), seuilMoyenne: nb(sauve.seuilMoyenne, REGLAGES_DEFAUT.seuilMoyenne, 0, 5e6), seuilAbsenceJours: nb(sauve.seuilAbsenceJours, REGLAGES_DEFAUT.seuilAbsenceJours, 0, 366), seuilEcoleJours: nb(sauve.seuilEcoleJours, REGLAGES_DEFAUT.seuilEcoleJours, 0, 366), typesAbsence: types };
 }
 
 // Appelé par l'import « Rapport agenda validés » (worker.js) : conserve, pour chaque salarié du réseau et par mois, les jours de chaque colonne
@@ -129,7 +130,7 @@ async function calculReseau(ctx, env) {
     }
     if (!s) c.alertes.push('Absent(e) du tableau de salaires');
     if (codes.length > 1) c.alertes.push('Plusieurs magasins (' + codes.join(', ') + ') : résultats du magasin ' + code);
-    lignes.push({ matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, agenda: pa, mutation: mutLignes, options: opt, passeManager: passeMgr, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj, cumulPrimes: s.cumulPrimes == null ? null : s.cumulPrimes, joursAbsenceRh: s.joursAbsenceRh == null ? null : s.joursAbsenceRh } : null });
+    lignes.push({ heures: s ? s.heures : null, matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, agenda: pa, mutation: mutLignes, options: opt, passeManager: passeMgr, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj, cumulPrimes: s.cumulPrimes == null ? null : s.cumulPrimes, joursAbsenceRh: s.joursAbsenceRh == null ? null : s.joursAbsenceRh } : null });
   }
   const sansRh = Object.values(sal).filter(s => !vus.has(s.matricule)).map(s => ({ matricule: s.matricule, nom: s.nom, prenom: s.prenom, magasin: s.magasin }));
   return { ok: true, reglages: regl, moisAgenda: [...moisAgenda].sort(), succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh };
@@ -199,23 +200,29 @@ function margesEnveloppe(l) {
 }
 
 // ctx : { request, env, url, corsHeaders, suivi, verifierAr, storeSecret }
-// Moyenne des objectifs bruts saisis pour les collaborateurs du magasin (hors manager, hors absents, objectif renseigné)
+// Moyenne des objectifs bruts saisis pour les personnes présentes du magasin (21/12 : manager compris ; absents et objectifs non renseignés exclus)
+// et contrôle de l'objectif minimum (21/12 : 220 000 € pour 39 h, ramené aux heures du contrat et, pour un alternant, au temps de présence).
 async function moyenneEquipe(env, r, code) {
   const saisies = {};
   ((await env.DB.prepare('SELECT matricule, data_json FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = JSON.parse(x.data_json); } catch (e) { } });
-  const valeurs = [];
+  const regl = await lireReglages(env), valeurs = [], sousMin = [];
   (await membres(env, r, code)).forEach(l => {
-    if (l.manager2027) return;
     const sa = saisies[l.matricule]; if (!sa || sa.absent || sa.objectif2027 == null) return;
-    const v = Number(sa.objectif2027); if (Number.isFinite(v)) valeurs.push(v);
+    const v = Number(sa.objectif2027); if (!Number.isFinite(v)) return;
+    valeurs.push(v);
+    let min = regl.objectifMinimum;
+    if (l.heures > 0 && l.heures < PARAMS.heuresPleinTemps) min *= l.heures / PARAMS.heuresPleinTemps;
+    if (l.agenda && l.agenda.tauxPresence != null) min *= Math.max(0, Math.min(100, l.agenda.tauxPresence)) / 100;
+    min = Math.round(min);
+    if (min > 0 && v < min) sousMin.push({ matricule: l.matricule, nom: ((l.prenom || '') + ' ' + (l.nom || '')).trim(), objectif: Math.round(v), minimum: min });
   });
   const n = valeurs.length, valeur = n ? Math.round(valeurs.reduce((a, b) => a + b, 0) / n) : null;
-  const der = await env.DB.prepare('SELECT statut, moyenne, motif, demande_par, maj_le FROM ea_derogations WHERE code = ?').bind(code).first();
-  const seuilMoyenne = (await lireReglages(env)).seuilMoyenne;
+  const der = await env.DB.prepare('SELECT statut, moyenne, motif, demande_par, maj_le, sous_min FROM ea_derogations WHERE code = ?').bind(code).first();
+  const seuilMoyenne = regl.seuilMoyenne;
   const sous = valeur != null && valeur < seuilMoyenne;
-  // une dérogation accordée vaut pour la moyenne au moment de l'accord : si la moyenne baisse encore, il faut un nouvel accord
-  const accordee = !!(der && der.statut === 'accordee' && valeur != null && valeur >= Math.round(Number(der.moyenne) || 0));
-  return { valeur, n, seuil: seuilMoyenne, sous, ok: !sous || accordee, derogation: der ? { statut: der.statut, moyenne: der.moyenne, motif: der.motif, demandePar: der.demande_par, maj: der.maj_le } : null };
+  // une dérogation accordée vaut pour la moyenne et le nombre de personnes sous le minimum au moment de l'accord : si cela se dégrade, il faut un nouvel accord
+  const accordee = !!(der && der.statut === 'accordee' && valeur != null && valeur >= Math.round(Number(der.moyenne) || 0) && sousMin.length <= (Number(der.sous_min) || 0));
+  return { valeur, n, seuil: seuilMoyenne, sous, minimum: regl.objectifMinimum, sousMin, ok: (!sous && !sousMin.length) || accordee, derogation: der ? { statut: der.statut, moyenne: der.moyenne, motif: der.motif, demandePar: der.demande_par, maj: der.maj_le } : null };
 }
 
 export async function traiterEntretienAnnuel(ctx) {
@@ -557,7 +564,12 @@ export async function traiterEntretienAnnuel(ctx) {
       const manquants = (await membres(env, r, code)).filter(l => { const s = saisies[l.matricule]; return !(s && (s.absent || s.objectif2027 != null)); }).map(l => ((l.prenom || '') + ' ' + (l.nom || '')).trim());
       if (manquants.length) return rep({ ok: false, error: 'Objectif 2027 (ou case Absent) manquant pour : ' + manquants.join(', ') }, 409);
       const moy = await moyenneEquipe(env, r, code);
-      if (!moy.ok) return rep({ ok: false, moyenneBasse: true, moyenne: moy.valeur, seuil: moy.seuil, error: 'La moyenne des objectifs individuels (' + moy.valeur + ' €) est inférieure à ' + moy.seuil + ' €. Seul Olivier peut accepter une moyenne plus basse : envoie-lui une demande de dérogation.' }, 409);
+      if (!moy.ok) {
+        const morceaux = [];
+        if (moy.sous) morceaux.push('La moyenne des objectifs individuels (' + moy.valeur + ' €) est inférieure à ' + moy.seuil + ' €.');
+        if (moy.sousMin.length) morceaux.push('Objectif inférieur au minimum de ' + moy.minimum + ' € (pour 39 h) pour : ' + moy.sousMin.map(x => x.nom + ' (' + x.objectif + ' € au lieu de ' + x.minimum + ' €)').join(', ') + '.');
+        return rep({ ok: false, moyenneBasse: true, moyenne: moy.valeur, seuil: moy.seuil, sousMin: moy.sousMin, error: morceaux.join(' ') + ' Seul Olivier peut accepter cet écart : envoie-lui une demande de dérogation.' }, 409);
+      }
       await env.DB.prepare('INSERT INTO ea_validations (code, signature_ar, maj_le) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET signature_ar = excluded.signature_ar, maj_le = excluded.maj_le').bind(code, sig, new Date().toISOString()).run();
       return rep({ ok: true });
     }
@@ -571,8 +583,8 @@ export async function traiterEntretienAnnuel(ctx) {
       if (r.erreur) return rep({ ok: false, error: r.erreur }, r.statut);
       const moy = await moyenneEquipe(env, r, code);
       if (moy.valeur == null) return rep({ ok: false, error: 'Aucun objectif saisi' }, 409);
-      if (!moy.sous) return rep({ ok: false, error: 'La moyenne atteint déjà le seuil' }, 409);
-      await env.DB.prepare('INSERT INTO ea_derogations (code, statut, moyenne, motif, demande_par, maj_le) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET statut = excluded.statut, moyenne = excluded.moyenne, motif = excluded.motif, demande_par = excluded.demande_par, maj_le = excluded.maj_le').bind(code, FRANCHISES_INCLUSES.includes(code) ? 'accordee' : 'demandee', moy.valeur, motif, txt(estAdmin ? 'Olivier' : ar, 80), new Date().toISOString()).run();
+      if (!moy.sous && !moy.sousMin.length) return rep({ ok: false, error: 'La moyenne et les objectifs minimums sont déjà respectés' }, 409);
+      await env.DB.prepare('INSERT INTO ea_derogations (code, statut, moyenne, motif, demande_par, maj_le, sous_min) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET statut = excluded.statut, moyenne = excluded.moyenne, motif = excluded.motif, demande_par = excluded.demande_par, maj_le = excluded.maj_le, sous_min = excluded.sous_min').bind(code, FRANCHISES_INCLUSES.includes(code) ? 'accordee' : 'demandee', moy.valeur, motif, txt(estAdmin ? 'Olivier' : ar, 80), new Date().toISOString(), moy.sousMin.length).run();
       // Magasins de Vanessa : l'AR est autonome, sa dérogation est accordée d'office (motif conservé)
       return rep({ ok: true, accordee: FRANCHISES_INCLUSES.includes(code) });
     }
@@ -642,13 +654,15 @@ export async function traiterEntretienAnnuel(ctx) {
     }
     if (chemin === 'reglages' && request.method === 'POST') {
       const b = await request.json(), r = b.reglages || b;
+      const objectifMinimum = r.objectifMinimum == null || r.objectifMinimum === '' ? REGLAGES_DEFAUT.objectifMinimum : num(r.objectifMinimum);
+      if (objectifMinimum == null || objectifMinimum < 0 || objectifMinimum > 5e6) return rep({ ok: false, error: 'Objectif minimum invalide' }, 400);
       const seuilMoyenne = num(r.seuilMoyenne), seuilAbsenceJours = num(r.seuilAbsenceJours), seuilEcoleJours = r.seuilEcoleJours == null || r.seuilEcoleJours === '' ? REGLAGES_DEFAUT.seuilEcoleJours : num(r.seuilEcoleJours);
       if (seuilMoyenne == null || seuilMoyenne < 0 || seuilMoyenne > 5e6) return rep({ ok: false, error: 'Seuil de moyenne invalide' }, 400);
       if (seuilAbsenceJours == null || seuilAbsenceJours < 0 || seuilAbsenceJours > 366) return rep({ ok: false, error: 'Seuil d\'absence invalide (en jours)' }, 400);
       if (seuilEcoleJours == null || seuilEcoleJours < 0 || seuilEcoleJours > 366) return rep({ ok: false, error: 'Seuil de journées école invalide' }, 400);
       const typesAbsence = Array.isArray(r.typesAbsence) ? [...new Set(r.typesAbsence.map(t => txt(t, 80)).filter(Boolean))].slice(0, 60) : null;
       if (!typesAbsence) return rep({ ok: false, error: 'Liste des types d\'absence manquante' }, 400);
-      await env.DB.prepare("INSERT INTO ea_reglages (cle, valeur, maj_le) VALUES ('reglages', ?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur, maj_le = excluded.maj_le").bind(JSON.stringify({ seuilMoyenne, seuilAbsenceJours, seuilEcoleJours, typesAbsence }), new Date().toISOString()).run();
+      await env.DB.prepare("INSERT INTO ea_reglages (cle, valeur, maj_le) VALUES ('reglages', ?, ?) ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur, maj_le = excluded.maj_le").bind(JSON.stringify({ objectifMinimum, seuilMoyenne, seuilAbsenceJours, seuilEcoleJours, typesAbsence }), new Date().toISOString()).run();
       return rep({ ok: true, reglages: await lireReglages(env) });
     }
 

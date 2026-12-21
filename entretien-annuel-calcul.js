@@ -25,6 +25,7 @@ export const PARAMS = {
 
 // Réglages modifiables par Olivier (table ea_reglages, écran « Réglages de l'entretien annuel ») : valeurs par défaut.
 export const REGLAGES_DEFAUT = {
+  objectifMinimum: 220000,    // objectif CA individuel 2027 minimum (€, pour 39 h ; ramené aux heures du contrat et, pour un alternant, au temps de présence) : validation bloquée en dessous, sauf dérogation d'Olivier
   seuilMoyenne: 275000,       // moyenne minimale des objectifs CA individuels 2027 d'un magasin (€)
   seuilEcoleJours: 10,        // en dessous de ce nombre de journées école sur l'année, la personne n'est pas considérée comme alternante (formation ponctuelle)
   seuilAbsenceJours: 10,      // à partir de ce nombre de jours d'absence sur l'année, l'augmentation est réduite du taux d'absence
