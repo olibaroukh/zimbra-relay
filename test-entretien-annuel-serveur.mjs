@@ -245,3 +245,24 @@ console.log('Serveur entretien annuel : OK');
   await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' });
   console.log('Enveloppe : clôture et mail à Olivier OK');
 }
+
+{
+  // 21/12 : collaborateur sur plusieurs magasins : défaut = 1er magasin ; magasin retenu ; répartition en %
+  personnes[700] = { matricule: '700', nom: 'DOUBLE', prenom: 'Lou', poste: 'Opticien/Vendeur', entree: '2019-01-01', codes: ['1086', '1000'], stats: { obj: 200000, ca: 230000 } };
+  const lire = async () => (await appel('equipe?code=1086&vue=ar', 'ALL')).equipe.find(x => x.matricule === '700');
+  let l = await lire(); assert.ok(l.multiMagasins && l.multiMagasins.codes.length === 2); assert.equal(l.multiMagasins.choix, null);
+  const objDefaut = l.resultats.objectifMagasin;
+  let x = await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '700', mode: 'retenu', choix: '1000' }); assert.ok(x.ok, JSON.stringify(x));
+  l = await lire(); assert.equal(l.multiMagasins.choix.code, '1000'); assert.notEqual(l.resultats.objectifMagasin, objDefaut);
+  assert.equal((await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '700', mode: 'retenu', choix: '9999' })).status, 400);
+  assert.equal((await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '700', mode: 'repartition', parts: [{ code: '1086', part: 60 }, { code: '1000', part: 30 }] })).status, 400);
+  x = await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '700', mode: 'repartition', parts: [{ code: '1086', part: 60 }, { code: '1000', part: 40 }] }); assert.ok(x.ok, JSON.stringify(x));
+  l = await lire(); assert.equal(l.multiMagasins.choix.mode, 'repartition');
+  assert.ok(l.resultats.objectifMagasin > 500000 * 0.99 && l.resultats.objectifMagasin < 1000000, 'objectif pondéré entre les deux magasins : ' + l.resultats.objectifMagasin);
+  assert.equal((await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '300', mode: 'retenu', choix: '1086' })).status, 400); // un seul magasin
+  x = await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '700', mode: 'defaut' }); assert.ok(x.ok);
+  l = await lire(); assert.equal(l.multiMagasins.choix, null); assert.equal(l.resultats.objectifMagasin, objDefaut);
+  delete personnes[700];
+  await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' });
+  console.log('Plusieurs magasins : choix et répartition OK');
+}
