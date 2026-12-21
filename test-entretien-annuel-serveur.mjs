@@ -219,3 +219,29 @@ console.log('Serveur entretien annuel : OK');
   await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' });
   console.log('Moyenne avec manager / objectif minimum OK');
 }
+
+{
+  // 21/12 : enveloppe utilisable après validation + clôture = mail à Olivier avec ce qui est nouveau / modifié / retiré
+  let e = await appel('equipe?code=1086&vue=ar', 'ALL');
+  const p = e.equipe.find(x => x.enveloppeMarges && x.enveloppeMarges.eligible && (x.enveloppeMarges.fixe == null || x.enveloppeMarges.fixe >= 2) && (x.enveloppeMarges.prime == null || x.enveloppeMarges.prime >= 2));
+  assert.ok(p, 'une personne éligible à l\'enveloppe');
+  assert.equal((await appel('enveloppe-cloture', 'ALL', { code: '1086' })).status, 409); // rien à envoyer
+  await appel('enveloppe', 'ALL', { code: '1086', matricule: p.matricule, fixe: 20, prime: 5 });
+  e = await appel('equipe?code=1086&vue=ar', 'ALL');
+  assert.equal(e.equipe.find(x => x.matricule === p.matricule).enveloppeStatut, 'a_envoyer'); assert.equal(e.enveloppe.enAttenteRh, 1);
+  // validation de l'équipe puis enveloppe encore modifiable (non bloquant)
+  const v = await appel('valider', 'ALL', { code: '1086', signature: 'data:image/png;base64,AAAA' });
+  const apresValidation = await appel('enveloppe', 'ALL', { code: '1086', matricule: p.matricule, fixe: 30, prime: 5 });
+  assert.ok(apresValidation.ok || v.status !== 200, 'enveloppe modifiable après validation');
+  const avant = mails.length;
+  let c = await appel('enveloppe-cloture', 'ALL', { code: '1086' }); assert.ok(c.ok, JSON.stringify(c)); assert.equal(c.nb, 1);
+  assert.equal(mails.length, avant + 1); assert.equal(mails[mails.length - 1].to, 'olivier@example.org'); assert.match(mails[mails.length - 1].bodyHtml, /Nouveau/);
+  e = await appel('equipe?code=1086&vue=ar', 'ALL'); assert.equal(e.equipe.find(x => x.matricule === p.matricule).enveloppeStatut, 'envoye'); assert.equal(e.enveloppe.enAttenteRh, 0); assert.ok(e.enveloppe.dernierEnvoiRh);
+  assert.equal((await appel('enveloppe-cloture', 'ALL', { code: '1086' })).status, 409);
+  await appel('enveloppe', 'ALL', { code: '1086', matricule: p.matricule, fixe: 10, prime: 5 });
+  c = await appel('enveloppe-cloture', 'ALL', { code: '1086' }); assert.ok(c.ok); assert.match(mails[mails.length - 1].bodyHtml, /Modifié/);
+  await appel('enveloppe', 'ALL', { code: '1086', matricule: p.matricule, fixe: 0, prime: 0 });
+  c = await appel('enveloppe-cloture', 'ALL', { code: '1086' }); assert.ok(c.ok); assert.match(mails[mails.length - 1].bodyHtml, /Retiré/);
+  await appel('reinitialiser', 'ALL', { confirmation: 'EFFACER' });
+  console.log('Enveloppe : clôture et mail à Olivier OK');
+}
