@@ -698,9 +698,11 @@ if (!libelles.length) return '';
 return `<h3 style="font-family:Arial,Helvetica,sans-serif;color:#CC1719;font-size:14px;margin:16px 0 6px;border-bottom:1px solid #CC1719;padding-bottom:3px">${escapeHtml(titre)}</h3><p style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#2C2C2A;margin:0 0 16px">${libelles.map(escapeHtml).join(', ')}</p>`;
 }
 
+const filtreKz = await filtreMail('kaizen-reseau');
 for (const [ar, { clotures: arClotures, nonFaits: arNonFaits }] of Object.entries(byAR)) {
 const arEmail = getArEmail(stores, ar);
-if (!arEmail) continue;
+if (!arEmail || !filtreKz.arOk(arEmail)) continue;   // 27/12/2026 : case de la grille de Suivi Stats
+
 try {
 const table = arClotures.length ? htmlStatsTable(
 ['Magasin', 'Score du mois', 'Cumul annuel'],
@@ -719,7 +721,7 @@ erreurs.push(`Envoi récap Kaizen échoué pour ${ar}: ${String(e)}`);
 }
 
 // 27/12/2026 : même récap pour les destinataires non animateurs (franchisés, directeurs pays, direction), sur leur périmètre seulement
-for (const v of (await filtreMail('kaizen-reseau')).vues) {
+for (const v of filtreKz.vues) {
 try {
 const dans = x => v.codes.has(String(x.code));
 const vCl = clotures.filter(dans), vNon = nonFaits.filter(dans);
@@ -739,7 +741,7 @@ clotures.map(c => [c.libelle, c.animateur || '—', `${c.score} / ${c.scoreMax}`
 ) : `<p style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#2C2C2A;margin:0 0 16px">Aucun audit clôturé ce mois-ci.</p>`;
 const nonFaitsLabels = nonFaits.map(s => `${s.libelle} (${s.animateur || '—'})`);
 const stuckItemsHtmlReseau = htmlStuckKaizenItemsSection(stuckKaizenItemsAll, 'du réseau');
-await envoyerReseau(env, await filtreMail('kaizen-reseau'), {
+await envoyerReseau(env, filtreKz, {
 subject: `Kaizen — clôture ${moisLbl} — réseau`,
 bodyHtml: wrapEmailBody(tableReseau + nonFaitsHtml(nonFaitsLabels, `Magasins sans aucun audit Kaizen ce mois-ci (${nonFaits.length})`) + stuckItemsHtmlReseau),
 });
@@ -5455,6 +5457,15 @@ bodyHtml: wrapEmailBody(table),
 });
 } catch (e) {
 console.error('Erreur envoi export mensuel Évaluation Équipe:', e);
+}
+// 27/12/2026 : chaque animateur réseau coché reçoit l'export de SES magasins
+const parAr = {};
+magasinsRef.forEach((mag, i) => { if (mag.animateur) (parAr[mag.animateur] ??= []).push(rows[i]); });
+for (const [ar, rowsAr] of Object.entries(parAr)) {
+const arEmail = getArEmail(magasinsRef, ar);
+if (!arEmail || !filtreEval.arOk(arEmail)) continue;
+try { await zimbraSendMail(env, { to: arEmail, subject: `Évaluation Équipe — export ${annee} — ${ar}`, bodyHtml: wrapEmailBody(htmlStatsTable(['Magasin', 'Code', 'AR', 'Niveau équipe'], rowsAr)) }); }
+catch (e) { console.error('Erreur envoi export Évaluation Équipe pour', ar, e); }
 }
 // 27/12/2026 : export sur le périmètre des destinataires non animateurs (leurs magasins seulement)
 for (const v of filtreEval.vues) {

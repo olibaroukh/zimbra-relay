@@ -26,7 +26,7 @@ for (const b of [null, {}, { mailsDestinataires: async () => { throw new Error('
   assert.equal(f.arOk('n-importe@qui.fr'), true); assert.deepEqual(f.reseau, [OL]);
 }
 // les 4 sites d'envoi utilisent bien le filtre
-assert.equal((src.match(/filtreMail\('(bilan-hebdo|bilan-mensuel|relance-visite|fin-de-mois|rappel-mlme|kaizen-reseau|export-eval|obs-fin-journee)'\)/g) || []).length, 9);
+assert.equal((src.match(/filtreMail\('(bilan-hebdo|bilan-mensuel|relance-visite|fin-de-mois|rappel-mlme|kaizen-reseau|export-eval|obs-fin-journee)'\)/g) || []).length, 8);
 assert.equal((src.match(/filtre\.arOk\(/g) || []).length, 5);
 assert.equal((src.match(/await envoyerReseau\(env, (await )?filtre/g) || []).length, 7);
 
