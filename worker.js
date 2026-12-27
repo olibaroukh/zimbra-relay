@@ -5105,8 +5105,9 @@ blocks.email_corps,
 ].join('\n');
 }
 
-async function sendComHebdo(env, override, arFilter) {
-const { from, to, blocks } = await generateComHebdo(env, override);
+async function sendComHebdo(env, override, arFilter, seulReseau) {
+// 27/12/2026 : avec un animateur précis, pas besoin de régénérer (par IA) la com du réseau : seules les dates servent.
+const { from, to, blocks } = arFilter ? await getWeekData(env, override) : await generateComHebdo(env, override);
 const subjectPrefix = `Com hebdo (brouillon) — semaine du ${from.split('-').reverse().join('/')} au ${to.split('-').reverse().join('/')}`;
 
 if (!arFilter) {
@@ -5116,6 +5117,7 @@ if (!arFilter) {
 let networkBody = formatComHebdoAsEmail(blocks);
 await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject: subjectPrefix + ' — réseau complet', bodyText: networkBody });
 await saveWeeklyReport(env, 'com_hebdo', 'ALL', from, to, formatComHebdoAsEmail(blocks));
+if (seulReseau) return { failures: [] };   // renvoi du seul message réseau d'Olivier (sans les animateurs)
 }
 
 const { byAR } = await getWeekData(env, override || { from, to });
@@ -10210,7 +10212,8 @@ return [...new Set((await getMagasinsServerSide()).map(s => s.animateur).filter(
 async comHebdoRelancer(ar) {
 _suiviBinding = this.env.SUIVI || null; _suiviEnvDB = this.env.DB || null; chargerClesSession(this.env);
 if (!ar) throw new Error('Choisir un animateur');
-const r = await sendComHebdo(this.env, null, String(ar));
+// '__RESEAU__' = le message « réseau complet » d'Olivier seul (sans renvoyer les animateurs)
+const r = ar === '__RESEAU__' ? await sendComHebdo(this.env, null, null, true) : await sendComHebdo(this.env, null, String(ar));
 return { ok: !(r.failures || []).length, failures: r.failures || [] };
 }
 async remplacementsListe() {
