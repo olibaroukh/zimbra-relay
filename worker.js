@@ -5105,12 +5105,36 @@ blocks.email_corps,
 ].join('\n');
 }
 
-async function sendComHebdo(env, override, arFilter, seulReseau) {
+// 27/12/2026 : destinataires de la com hebdo gérés dans Suivi Stats (Réglages › Com hebdo). Renvoie null si Suivi Stats
+// est injoignable ou n'a pas encore la fonction : on garde alors le comportement d'avant (animateurs seulement).
+async function comHebdoDestinataires() {
+if (!_suiviBinding || typeof _suiviBinding.comHebdoDestinataires !== 'function') return null;
+try { const l = await _suiviBinding.comHebdoDestinataires(); return Array.isArray(l) ? l : null; }
+catch (e) { console.error('Destinataires com hebdo indisponibles :', e); return null; }
+}
+const fusionnerCouverture = liste => ({ withData: liste.flatMap(c => (c && c.withData) || []), withoutData: liste.flatMap(c => (c && c.withoutData) || []) });
+// Com d'un destinataire qui n'est pas un animateur (franchisé, directeur pays, direction) : même rédaction que pour un
+// animateur, sur les magasins de son périmètre (bilans de la semaine, données PEDLV, Kaizen, observations).
+async function comHebdoPourPerimetre(env, d, ctx) {
+const codes = new Set((d.codes || []).map(String));
+const mags = ctx.stores.filter(x => codes.has(String(x.code)));
+if (!mags.length) return null;
+const libs = new Set(mags.map(x => x.libelle));
+const bilans = ctx.bilans.filter(b => codes.has(String((b.magasin && b.magasin.code) || b.magasin_code || '')));
+const cov = buildArStoreCoverage(mags.map(x => ({ ...x, animateur: '*' })), ctx.storeStatsMap)['*'] || { withData: [], withoutData: [] };
+const kz = Object.values(ctx.kaizenNotStartedByAR).flat().filter(n => libs.has(n));
+const obs = Object.values(ctx.obsByAR).flat().filter(r => codes.has(String(r.storeCode)));
+if (!ctx.manuel && !bilans.length && !cov.withData.length && !kz.length && !obs.length) return null;
+const qui = d.perimetreLibelle ? `${d.nom}, qui suit ce périmètre : ${d.perimetreLibelle},` : `${d.nom}`;
+return await generateComHebdoForAR(qui, bilans, cov, env, kz, obs);
+}
+
+async function sendComHebdo(env, override, arFilter, seulReseau, seulDest) {
 // 27/12/2026 : avec un animateur précis, pas besoin de régénérer (par IA) la com du réseau : seules les dates servent.
-const { from, to, blocks } = arFilter ? await getWeekData(env, override) : await generateComHebdo(env, override);
+const { from, to, blocks } = (arFilter || seulDest) ? await getWeekData(env, override) : await generateComHebdo(env, override);
 const subjectPrefix = `Com hebdo (brouillon) — semaine du ${from.split('-').reverse().join('/')} au ${to.split('-').reverse().join('/')}`;
 
-if (!arFilter) {
+if (!arFilter && !seulDest) {
 // Note (23/08) : pas de section "Noms non reconnus (Pour être dans le vert)" ici —
 // déjà présente dans le bilan hebdomadaire du dimanche matin (sendWeeklyReport), doublon
 // jugé inutile par Olivier.
@@ -5120,22 +5144,30 @@ await saveWeeklyReport(env, 'com_hebdo', 'ALL', from, to, formatComHebdoAsEmail(
 if (seulReseau) return { failures: [] };   // renvoi du seul message réseau d'Olivier (sans les animateurs)
 }
 
-const { byAR } = await getWeekData(env, override || { from, to });
+const { byAR, bilans: bilansSemaine } = await getWeekData(env, override || { from, to });
 const stores = await getMagasinsServerSide();
+await chargerRemplacements(env.DB);
+const dests = await comHebdoDestinataires();   // null = pas de configuration : animateurs seulement, comme avant
+const recoitParEmail = new Map((dests || []).map(x => [String(x.email).toLowerCase(), !!x.recoit]));
 const storeStatsMap = await getStoreStatsMap(env);
 const coverage = buildArStoreCoverage(stores, storeStatsMap);
 const kaizenNotStartedByAR = await getKaizenNotStartedByAR(env);
 const { byAR: obsByAR } = await getObservationsGroupedByAR(env, stores);
 const failures = [];
+const emailsAnimateurs = new Set(stores.map(x => String(x.animateurEmail || '').toLowerCase()).filter(Boolean));
 
-const arEntries = arFilter ? [[arFilter, byAR[arFilter] || []]] : Object.entries(byAR);
-for (const [ar, arBilans] of arEntries) {
-const arCov = coverage[ar];
+const arEntries = seulDest ? [] : arFilter ? [[arFilter, byAR[arFilter] || []]] : Object.entries(byAR);
+for (const [ar, ownBilans] of arEntries) {
+// Remplacements temporaires : un animateur reçoit aussi la com des magasins de l'animateur qu'il remplace (dates incluses)
+const noms = [...arsVisibles(ar)];
+const arBilans = noms.flatMap(n => (n === ar ? ownBilans : byAR[n]) || []);
+const arCov = noms.length > 1 ? fusionnerCouverture(noms.map(n => coverage[n])) : coverage[ar];
 const hasStats = arCov && arCov.withData.length > 0;
-const kzNotStarted = kaizenNotStartedByAR[ar] || [];
-const arObs = obsByAR[ar] || [];
+const kzNotStarted = noms.flatMap(n => kaizenNotStartedByAR[n] || []);
+const arObs = noms.flatMap(n => obsByAR[n] || []);
 if (!arFilter && !arBilans.length && !hasStats && !kzNotStarted.length && !arObs.length) continue;
 const arEmail = getArEmail(stores, ar);
+if (!arFilter && arEmail && recoitParEmail.get(String(arEmail).toLowerCase()) === false) continue;   // décoché dans Suivi Stats
 if (!arEmail) {
 failures.push({ ar, reason: "aucun email configuré (colonne animateur_email manquante dans magasins.csv)" });
 continue;
@@ -5150,13 +5182,31 @@ failures.push({ ar, reason: (e && e.message) ? e.message : String(e) });
 }
 }
 
+// Autres destinataires (franchisés, directeurs pays, direction, animateurs sans e-mail dans le référentiel…)
+if (dests && !arFilter && !seulReseau) {
+const ctx = { stores, bilans: bilansSemaine || [], storeStatsMap, kaizenNotStartedByAR, obsByAR, manuel: !!seulDest };
+const cibles = seulDest ? dests.filter(x => String(x.email).toLowerCase() === String(seulDest).toLowerCase())
+: dests.filter(x => x.recoit && !emailsAnimateurs.has(String(x.email).toLowerCase()));
+for (const d of cibles) {
+try {
+const blocs = await comHebdoPourPerimetre(env, d, ctx);
+if (!blocs) { if (seulDest) failures.push({ ar: d.nom, reason: 'aucun magasin dans ce périmètre' }); continue; }
+await saveWeeklyReport(env, 'com_hebdo', d.nom, from, to, formatComHebdoAsEmail(blocs));
+await zimbraSendMail(env, { to: d.email, subject: subjectPrefix + ` — ${d.nom}`, bodyText: formatComHebdoAsEmail(blocs) });
+} catch (e) {
+console.error('Envoi com hebdo échoué pour', d.nom, e);
+failures.push({ ar: d.nom, reason: (e && e.message) ? e.message : String(e) });
+}
+}
+}
+
 if (failures.length) {
 const anomaliesBody = [
 `--- COMS NON ENVOYÉES CETTE SEMAINE ---`,
 failures.map(f => `${f.ar} : ${f.reason}`).join('\n\n'),
 ].join('\n');
 try {
-await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject: subjectPrefix + (arFilter ? ` — ⚠️ échec renvoi ${arFilter}` : ' — ⚠️ anomalies'), bodyText: anomaliesBody });
+await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject: subjectPrefix + ((arFilter || seulDest) ? ` — ⚠️ échec renvoi ${arFilter || seulDest}` : ' — ⚠️ anomalies'), bodyText: anomaliesBody });
 } catch(e) { console.error('Envoi du mail anomalies com hebdo échoué:', e); }
 }
 return { failures };
@@ -10213,7 +10263,9 @@ async comHebdoRelancer(ar) {
 _suiviBinding = this.env.SUIVI || null; _suiviEnvDB = this.env.DB || null; chargerClesSession(this.env);
 if (!ar) throw new Error('Choisir un animateur');
 // '__RESEAU__' = le message « réseau complet » d'Olivier seul (sans renvoyer les animateurs)
-const r = ar === '__RESEAU__' ? await sendComHebdo(this.env, null, null, true) : await sendComHebdo(this.env, null, String(ar));
+const r = ar === '__RESEAU__' ? await sendComHebdo(this.env, null, null, true)
+: String(ar).startsWith('__DEST__:') ? await sendComHebdo(this.env, null, null, false, String(ar).slice(9))
+: await sendComHebdo(this.env, null, String(ar));
 return { ok: !(r.failures || []).length, failures: r.failures || [] };
 }
 async remplacementsListe() {
