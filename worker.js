@@ -1113,11 +1113,13 @@ if (test) {
 await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject: `TEST – Fin de ${libMois} : ce qu'il reste à faire (rappel du 25 aux AR)`, bodyHtml: wrapEmailBody(`<p style="font-family:Arial,Helvetica,sans-serif;font-size:13px"><b>Test :</b> voici ce que chaque AR recevrait aujourd'hui (rien ne leur a été envoyé).</p>` + ars.map(a => section(a, true)).join('') + pied) });
 return { ok: true, detail: `Test envoyé à ${OLIVIER_EMAIL} (${ars.length} AR, ${ars.reduce((x, a) => x + a.lignes.length, 0)} magasin(s) avec quelque chose à faire)` };
 }
+const filtre = await filtreMail('fin-de-mois');
 for (const [email, a] of Object.entries(parAr)) {
+if (!filtre.arOk(email)) continue;
 try { await zimbraSendMail(env, { to: email, subject: `Fin de ${libMois} : ce qu'il reste à faire dans tes magasins`, bodyHtml: wrapEmailBody(intro(a.nom) + section(a, false) + pied) }); n++; }
 catch (e) { console.error('Rappel du 25 échoué pour', email, e); }
 }
-await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject: `Fin de ${libMois} : rappel envoyé à ${n} AR (copie réseau)`, bodyHtml: wrapEmailBody(ars.map(a => section(a, true)).join('') + pied) });
+await envoyerReseau(env, filtre, { subject: `Fin de ${libMois} : rappel envoyé à ${n} AR (copie réseau)`, bodyHtml: wrapEmailBody(ars.map(a => section(a, true)).join('') + pied) });
 return { ok: true, detail: `Rappel envoyé à ${n} AR` };
 }
 
@@ -4604,7 +4606,24 @@ return `<h3 style="font-family:Arial,Helvetica,sans-serif;color:#CC1719;font-siz
 htmlStatsTable(['Magasin', 'Lancements de journée', 'Entretiens individuels'], rows);
 }
 
+// 27/12/2026 : qui reçoit quel mail automatique (grille de Suivi Stats › Réglages › Qui reçoit la com hebdo ?).
+// typeId : 'bilan-hebdo' | 'relance-visite' | 'fin-de-mois' | 'bilan-mensuel'. Si Suivi Stats est injoignable, on garde l'ancien comportement.
+async function filtreMail(typeId) {
+let liste = null;
+if (_suiviBinding && typeof _suiviBinding.mailsDestinataires === 'function') {
+try { const l = await _suiviBinding.mailsDestinataires(typeId); if (Array.isArray(l)) liste = l; } catch (e) { console.error('Destinataires du mail ' + typeId + ' indisponibles :', e); }
+}
+if (!liste) return { arOk: () => true, reseau: [OLIVIER_EMAIL] };
+const m = new Map(liste.map(x => [String(x.email).toLowerCase(), !!x.recoit]));
+const reseau = liste.filter(x => x.categorie === 'direction' && x.recoit).map(x => String(x.email).toLowerCase());
+return { arOk: email => m.get(String(email || '').toLowerCase()) === true, reseau: liste.some(x => x.categorie === 'direction') ? reseau : [OLIVIER_EMAIL] };
+}
+// Copie « réseau » : même mail pour chaque personne de la direction cochée.
+async function envoyerReseau(env, filtre, mail) {
+for (const to of filtre.reseau) { try { await zimbraSendMail(env, { ...mail, to }); } catch (e) { console.error('Envoi mail réseau échoué pour', to, e); } }
+}
 async function sendMonthlyReport(env, override) {
+const filtre = await filtreMail('bilan-mensuel');
 const { subject, arStats, byArBullets } = await generateMonthlyReport(env, override);
 const stores = await getMagasinsServerSide();
 // 26/09 : le bilan mensuel part le 1er — on calcule le mois écoulé (même
@@ -4619,12 +4638,12 @@ arStats.map(s => [s.label, s.nbMagasins, s.nbBilans, formatHumeur(s.avgHumeur), 
 );
 const olivierBullets = htmlBulletSections(byArBullets);
 const olivierSuiviManagers = htmlEntretiensLancementsTable(stores.filter(s => s.animateur), entretiensLancementsMap, moisBilanLabel);
-await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject, bodyHtml: wrapEmailBody(olivierTable + olivierBullets + olivierSuiviManagers) });
+await envoyerReseau(env, filtre, { subject, bodyHtml: wrapEmailBody(olivierTable + olivierBullets + olivierSuiviManagers) });
 
 for (const [ar, bullets] of Object.entries(byArBullets)) {
 if (ar === 'Erreur') continue;
 const arEmail = getArEmail(stores, ar);
-if (!arEmail) continue;
+if (!arEmail || !filtre.arOk(arEmail)) continue;
 const arBulletsHtml = htmlBulletSections({ [ar]: bullets });
 const arStoresList = stores.filter(s => s.animateur === ar);
 const arSuiviManagers = htmlEntretiensLancementsTable(arStoresList, entretiensLancementsMap, moisBilanLabel);
@@ -4649,6 +4668,7 @@ return title + htmlStatsTable(['Magasin', 'Collaborateurs pilotés', 'Jours avec
 }
 
 async function sendWeeklyReport(env, override, arFilter) {
+const filtre = await filtreMail('bilan-hebdo');
 const { subject, from, to, byAR, byArBullets, coverage, unmatchedNames } = await generateWeeklyReport(env, override);
 const stores = await getMagasinsServerSide();
 const storeStatsCountMap = await getStoreStatsCountMap(env);
@@ -4693,7 +4713,7 @@ const stuckPedlvSection = htmlStuckPedlvIndicateursSection(stuckPedlvAll, 'du r�
 const gaugeSection = htmlEntretiensLancementsGaugeSection(stores.filter(s => s.animateur), entretiensLancementsMap, 'du réseau');
 const checklistSection = htmlChecklistReseauOubliesSection(byAR);
 const suivisRetardSection = htmlSuivisEnRetardSection(suivisEnRetardAll, 'dans le réseau');
-await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject, bodyHtml: wrapEmailBody(olivierTable + olivierBullets + checklistSection + stuckActionsSection + stuckPedlvSection + suivisRetardSection + unmatchedSection + gaugeSection) });
+await envoyerReseau(env, filtre, { subject, bodyHtml: wrapEmailBody(olivierTable + olivierBullets + checklistSection + stuckActionsSection + stuckPedlvSection + suivisRetardSection + unmatchedSection + gaugeSection) });
 await saveWeeklyReport(env, 'bilan_hebdo', 'ALL', from, to, bulletsToText(byArBullets));
 }
 
@@ -4703,7 +4723,7 @@ if (arFilter && normalizeName(ar) !== normalizeName(arFilter)) continue;
 if (!arFilter) await saveWeeklyReport(env, 'bilan_hebdo', ar, from, to, bulletsToText({ [ar]: bullets }));
 
 const arEmail = getArEmail(stores, ar);
-if (!arEmail) continue;
+if (!arEmail || (!arFilter && !filtre.arOk(arEmail))) continue;
 const arBilans = byAR[ar] || [];
 const arStores = stores.filter(s => normalizeName(s.animateur) === normalizeName(ar));
 const storeStats = arStores.length ? computeFullStoreStats(arStores, arBilans, lastObservationMap) : computeStoreStats(arBilans);
@@ -4730,6 +4750,7 @@ await zimbraSendMail(env, { to: arEmail, subject: `Bilan hebdomadaire — ${ar}`
 }
 
 async function sendVisitReminders(env) {
+const filtre = await filtreMail('relance-visite');
 const stores = await getMagasinsServerSide();
 const lastVisitMap = await getLastVisitMap(env);
 const lastObservationMap = await getLastObservationMap(env);
@@ -4766,7 +4787,7 @@ noDataAll.forEach(s => { (noDataByAr[s.animateur] ??= []).push(s); });
 
 for (const [ar, { overdue, digest }] of Object.entries(byAR)) {
 const arEmail = getArEmail(stores, ar);
-if (!arEmail) continue;
+if (!arEmail || !filtre.arOk(arEmail)) continue;
 const subjectBits = [];
 if (overdue.length) subjectBits.push(`${overdue.length} en retard`);
 if (digest.length) subjectBits.push(`${digest.length} à surveiller`);
@@ -4783,8 +4804,7 @@ try {
 const subjectBits = [];
 if (overdueAll.length) subjectBits.push(`${overdueAll.length} en retard`);
 if (healthDigestAll.length) subjectBits.push(`${healthDigestAll.length} à surveiller`);
-await zimbraSendMail(env, {
-to: OLIVIER_EMAIL,
+await envoyerReseau(env, filtre, {
 subject: `⚠️ Relance visite — ${subjectBits.join(' · ')} sur le réseau`,
 bodyHtml: wrapEmailBody(htmlOverdueSection(overdueAll, 'du réseau') + htmlHealthDigestSection(healthDigestAll, 'du réseau', noDataAll)),
 });
@@ -5179,7 +5199,7 @@ const kzNotStarted = noms.flatMap(n => kaizenNotStartedByAR[n] || []);
 const arObs = noms.flatMap(n => obsByAR[n] || []);
 if (!arFilter && !arBilans.length && !hasStats && !kzNotStarted.length && !arObs.length) continue;
 const arEmail = getArEmail(stores, ar);
-if (!arFilter && arEmail && recoitParEmail.get(String(arEmail).toLowerCase()) === false) continue;   // décoché dans Suivi Stats
+if (!arFilter && arEmail && dests && recoitParEmail.get(String(arEmail).toLowerCase()) !== true) continue;   // liste de Suivi Stats = seule référence (décoché ou sans compte : rien)
 if (!arEmail) {
 failures.push({ ar, reason: "aucun email configuré (colonne animateur_email manquante dans magasins.csv)" });
 continue;
