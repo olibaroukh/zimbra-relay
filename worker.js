@@ -3023,7 +3023,7 @@ const rhImportPresent = rhRows.some(r => r.mois === mois);
 const motifRhAbsent = rhImportPresent ? 'Aucun salarié rattaché à ce magasin dans l\'import RH du mois' : 'Import RH du mois absent';
 const eligibles = rhEligiblesParMagasin(rhElig, stores); // hors manager (08/10)
 const absBilan = await getAbsencesLdBilans(env, mois);
-const vus = {}; entretiens.forEach(r => { const m = normMatricule(r.collaborateur_matricule); if (m) (vus[r.magasin_code] ??= new Set()).add(m); });
+const vus = {}; entretiens.concat(await entretiensAnnuelsSignes(env, mois)).forEach(r => { const m = normMatricule(r.collaborateur_matricule); if (m) (vus[r.magasin_code] ??= new Set()).add(m); });
 const lancParCode = {}; lancements.forEach(r => { lancParCode[r.magasin_code] = r.jours; });
 const kaizenParCode = {}; kaizens.forEach(r => { kaizenParCode[r.magasin_code] = r; });
 const ratingParCode = {}; ratings.forEach(r => { ratingParCode[r.magasin_code] = r; });
@@ -3704,6 +3704,10 @@ return cache[k];
 // Écoute & Feedback volontairement absente (règle du 18/09 maintenue le 26/09,
 // à rediscuter avec les équipes terrain) : pour l'inclure, ajouter 'ecoute_fb'.
 const TYPES_ENTRETIENS_COMPTES = ['pilotage_optique', 'pilotage_audio', 'recadrage', 'valorisation', 'remotivation'];
+// 27/12/2026 : l'entretien annuel (janvier) SIGNÉ par le collaborateur et le manager compte comme l'entretien individuel du mois où il est signé
+async function entretiensAnnuelsSignes(env, mois) {
+try { return ((await env.DB.prepare("SELECT code AS magasin_code, matricule AS collaborateur_matricule FROM ea_saisies WHERE statut = 'signe' AND substr(maj_le, 1, 7) = ?").bind(mois).all()).results || []); } catch (e) { return []; }
+}
 
 // ── Entretiens attendus (08/10) ─────────────────────────────────────────────
 // Attendus du mois = collaborateurs RH du magasin, HORS manager (il ne se fait
@@ -3810,7 +3814,7 @@ AND collaborateur_matricule IS NOT NULL`
 ).bind(moisActuel + '%', ...TYPES_ENTRETIENS_COMPTES).all());
 } catch (e) {}
 const vusParMagasin = {};
-entretienRows.forEach(r => {
+entretienRows.concat(await entretiensAnnuelsSignes(env, moisActuel)).forEach(r => {
 const m = normMatricule(r.collaborateur_matricule);
 if (m) (vusParMagasin[r.magasin_code] = vusParMagasin[r.magasin_code] || new Set()).add(m);
 });
