@@ -3364,7 +3364,8 @@ const parCode = {};
 for (const r of (rows || [])) {
 let sous = {}, exclusions = {}, neutralisations = {};
 try { sous = JSON.parse(r.sous_scores_json || '{}'); exclusions = JSON.parse(r.exclusions_json || '{}'); neutralisations = JSON.parse(r.neutralisations_json || '{}'); } catch (e) { continue; }
-(parCode[r.magasin_code] ??= []).push({ mois: r.mois, score: r.score, couverture: r.couverture, libelle: r.magasin_libelle, animateur: r.animateur, sous, exclusions, neutralisations });
+let entrees = {}; try { entrees = JSON.parse(r.entrees_json || '{}'); } catch (e) { }
+(parCode[r.magasin_code] ??= []).push({ mois: r.mois, score: r.score, couverture: r.couverture, libelle: r.magasin_libelle, animateur: r.animateur, sous, exclusions, neutralisations, entrees });
 }
 const storesMap = new Map(stores.map(s => [s.code, s]));
 // 12/11/2026 : Équipe = niveau au dernier contrôle remonté (notes jusqu'à la fin de `jusqua`, sinon à ce jour).
@@ -3401,11 +3402,15 @@ detail[d] = { mode: 'moyenne', nbMois: comptes.length, mois: comptes.map(l => l.
 }
 }
 const final = retenus.length ? santeScoreFinal(sous, exclusions, new Set(), poids) : { score: null, couverture: 0 };
+// 27/12/2026 : entretiens individuels cumulés depuis janvier (collaborateurs vus / attendus, mois par mois, mois validés retenus) : critère « 1 entretien par collaborateur et par mois » dès 2027
+const cumulEntretiens = { vus: 0, attendus: 0, nbMois: 0 };
+retenus.forEach(l => { const e = l.entrees && l.entrees.entretiens; if (l.neutralisations.entretiens || !e || !(Number(e.eligibles) > 0)) return; cumulEntretiens.vus += Math.min(Number(e.vus) || 0, Number(e.eligibles)); cumulEntretiens.attendus += Number(e.eligibles); cumulEntretiens.nbMois++; });
 magasins.push({
 code, libelle: st.libelle || derniereLigne.libelle || code, animateur: st.animateur || derniereLigne.animateur || null,
 score: final.score, couverture: final.couverture, nbMoisRetenus: retenus.length, nbMoisPresents: lignes.length,
 sous, exclusions, detail, moisScores,
 niveauEquipe: eqDirect ? eqDirect.niveau : null, dernierControleEquipe: eqDirect ? eqDirect.dernierControle : null,
+entretiensCumul: cumulEntretiens.attendus > 0 ? cumulEntretiens : null,
 });
 }
 // Rangs (réseau et par AR) sur tous les magasins notés.
