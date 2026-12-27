@@ -5131,23 +5131,35 @@ return await generateComHebdoForAR(qui, bilans, cov, env, kz, obs);
 
 async function sendComHebdo(env, override, arFilter, seulReseau, seulDest) {
 // 27/12/2026 : avec un animateur précis, pas besoin de régénérer (par IA) la com du réseau : seules les dates servent.
-const { from, to, blocks } = (arFilter || seulDest) ? await getWeekData(env, override) : await generateComHebdo(env, override);
+// 27/12/2026 : Olivier est un destinataire comme les autres (catégorie Direction dans Suivi Stats). Le message « réseau
+// complet » (rédigé sur tout le réseau) part à chaque destinataire de la Direction dont le périmètre est tout le réseau ;
+// les autres reçoivent la com de leur périmètre. Sans configuration (Suivi Stats injoignable) ou si Olivier n'est pas dans
+// la liste : envoi à Olivier comme avant, pour ne rien perdre.
+const destsTop = (arFilter || seulReseau) ? null : await comHebdoDestinataires();
+const estOlivier = x => String(x.email).toLowerCase() === String(OLIVIER_EMAIL).toLowerCase();
+const olivierGere = !!(destsTop && destsTop.some(estOlivier));
+const cibleReseau = seulDest ? (destsTop || []).filter(x => x.reseauComplet && String(x.email).toLowerCase() === String(seulDest).toLowerCase())
+: (destsTop ? destsTop.filter(x => x.recoit && x.reseauComplet) : []);
+const besoinReseau = seulReseau || (!arFilter && (seulDest ? cibleReseau.length > 0 : (!olivierGere || cibleReseau.length > 0)));
+const { from, to, blocks } = besoinReseau ? await generateComHebdo(env, override) : await getWeekData(env, override);
 const subjectPrefix = `Com hebdo (brouillon) — semaine du ${from.split('-').reverse().join('/')} au ${to.split('-').reverse().join('/')}`;
 
-if (!arFilter && !seulDest) {
+if (besoinReseau) {
 // Note (23/08) : pas de section "Noms non reconnus (Pour être dans le vert)" ici —
 // déjà présente dans le bilan hebdomadaire du dimanche matin (sendWeeklyReport), doublon
 // jugé inutile par Olivier.
-let networkBody = formatComHebdoAsEmail(blocks);
-await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject: subjectPrefix + ' — réseau complet', bodyText: networkBody });
-await saveWeeklyReport(env, 'com_hebdo', 'ALL', from, to, formatComHebdoAsEmail(blocks));
+const networkBody = formatComHebdoAsEmail(blocks);
+const mailsReseau = seulReseau || (!seulDest && !olivierGere) ? [OLIVIER_EMAIL] : cibleReseau.map(x => x.email);
+for (const to_ of mailsReseau) await zimbraSendMail(env, { to: to_, subject: subjectPrefix + ' — réseau complet', bodyText: networkBody });
+await saveWeeklyReport(env, 'com_hebdo', 'ALL', from, to, networkBody);
 if (seulReseau) return { failures: [] };   // renvoi du seul message réseau d'Olivier (sans les animateurs)
+if (seulDest) return { failures: [] };
 }
 
 const { byAR, bilans: bilansSemaine } = await getWeekData(env, override || { from, to });
 const stores = await getMagasinsServerSide();
 await chargerRemplacements(env.DB);
-const dests = await comHebdoDestinataires();   // null = pas de configuration : animateurs seulement, comme avant
+const dests = destsTop || (arFilter ? null : await comHebdoDestinataires());   // null = pas de configuration : animateurs seulement, comme avant
 const recoitParEmail = new Map((dests || []).map(x => [String(x.email).toLowerCase(), !!x.recoit]));
 const storeStatsMap = await getStoreStatsMap(env);
 const coverage = buildArStoreCoverage(stores, storeStatsMap);
@@ -5186,7 +5198,7 @@ failures.push({ ar, reason: (e && e.message) ? e.message : String(e) });
 if (dests && !arFilter && !seulReseau) {
 const ctx = { stores, bilans: bilansSemaine || [], storeStatsMap, kaizenNotStartedByAR, obsByAR, manuel: !!seulDest };
 const cibles = seulDest ? dests.filter(x => String(x.email).toLowerCase() === String(seulDest).toLowerCase())
-: dests.filter(x => x.recoit && !emailsAnimateurs.has(String(x.email).toLowerCase()));
+: dests.filter(x => x.recoit && !x.reseauComplet && !emailsAnimateurs.has(String(x.email).toLowerCase()));
 for (const d of cibles) {
 try {
 const blocs = await comHebdoPourPerimetre(env, d, ctx);
