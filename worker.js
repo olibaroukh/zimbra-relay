@@ -5618,7 +5618,7 @@ const lignes = ['code;libelle;email;manager;eff_opt;eff_audio;eff_theo;animateur
 return new Response(lignes.join('\n') + '\n', { headers: { ...corsHeaders, 'Content-Type': 'text/csv; charset=utf-8', 'Cache-Control': 'no-store', 'X-Source-Referentiel': rows.length && rows[0].source === 'suivi-stats' ? 'suivi-stats' : 'magasins.csv' } });
 }
 
-if (request.method !== 'POST' && !(request.method === 'GET' && (url.pathname === '/bilans' || url.pathname === '/bilan-get' || url.pathname === '/pedlv-archives' || url.pathname === '/pedlv-archive-get' || url.pathname === '/accueil-apps' || url.pathname === '/accueil-admin' || url.pathname === '/test-weekly-report' || url.pathname === '/com-hebdo' || url.pathname === '/test-com-hebdo' || url.pathname === '/test-monthly-report' || url.pathname === '/test-kaizen-cloture' || url.pathname === '/google-ratings' || url.pathname === '/health-weights' || url.pathname === '/test-google-ratings-refresh' || url.pathname === '/test-visit-reminders' || url.pathname === '/store-health' || url.pathname === '/activite-jour' || url.pathname === '/sante-mensuel' || url.pathname === '/store-health-detail' || url.pathname === '/score-magasin' || url.pathname === '/bilan-prefill' || url.pathname === '/ar-dashboard' || url.pathname === '/last-actions' || url.pathname === '/evaluation/magasin' || url.pathname === '/evaluation/reseau' || url.pathname === '/evaluation/export-reseau' || url.pathname === '/kaizen-etat' || url.pathname === '/kaizen-historique' || url.pathname === '/kaizen-photo' || url.pathname === '/debug-magasins-non-reconnus' || url.pathname === '/rh-effectif' || url.pathname === '/rh-taux-collab' || url.pathname === '/accompagnement-list' || url.pathname === '/accompagnement-get' || url.pathname === '/accompagnement-magasin-data' || url.pathname === '/accompagnement-swot-items' || url.pathname === '/cron/accompagnement-relances' || url.pathname === '/historique-managers' || url.pathname === '/suivis-magasin' || url.pathname === '/suivis-collaborateur' || url.pathname === '/collab-stats' || url.pathname === '/rh-collaborateurs' || url.pathname === '/store-monthly-stats' || url.pathname === '/nutrition-log/ping' || url.pathname === '/nutrition-log/summary' || url.pathname === '/ar-checklist' || url.pathname === '/fermetures-reseau' || url.pathname === '/brouillons' || url.pathname === '/brouillon-get' || url.pathname === '/reunion-sujets' || url.pathname === '/reunion-sujets-admin' || url.pathname === '/reunion-get'))) {
+if (request.method !== 'POST' && !(request.method === 'GET' && (url.pathname === '/bilans' || url.pathname === '/bilan-get' || url.pathname === '/pedlv-archives' || url.pathname === '/pedlv-archive-get' || url.pathname === '/accueil-apps' || url.pathname === '/accueil-admin' || url.pathname === '/test-weekly-report' || url.pathname === '/com-hebdo' || url.pathname === '/test-com-hebdo' || url.pathname === '/test-monthly-report' || url.pathname === '/test-kaizen-cloture' || url.pathname === '/google-ratings' || url.pathname === '/health-weights' || url.pathname === '/test-google-ratings-refresh' || url.pathname === '/test-visit-reminders' || url.pathname === '/store-health' || url.pathname === '/activite-jour' || url.pathname === '/sante-mensuel' || url.pathname === '/store-health-detail' || url.pathname === '/score-magasin' || url.pathname === '/bilan-prefill' || url.pathname === '/ar-dashboard' || url.pathname === '/last-actions' || url.pathname === '/evaluation/magasin' || url.pathname === '/evaluation/reseau' || url.pathname === '/evaluation/export-reseau' || url.pathname === '/kaizen-etat' || url.pathname === '/kaizen-historique' || url.pathname === '/kaizen-photo' || url.pathname === '/debug-magasins-non-reconnus' || url.pathname === '/rh-effectif' || url.pathname === '/rh-taux-collab' || url.pathname === '/accompagnement-list' || url.pathname === '/accompagnement-get' || url.pathname === '/accompagnement-magasin-data' || url.pathname === '/accompagnement-swot-items' || url.pathname === '/cron/accompagnement-relances' || url.pathname === '/historique-managers' || url.pathname === '/suivis-magasin' || url.pathname === '/suivis-collaborateur' || url.pathname === '/collab-stats' || url.pathname === '/rh-collaborateurs' || url.pathname === '/store-monthly-stats' || url.pathname === '/focus-jour' || url.pathname === '/nutrition-log/ping' || url.pathname === '/nutrition-log/summary' || url.pathname === '/ar-checklist' || url.pathname === '/fermetures-reseau' || url.pathname === '/brouillons' || url.pathname === '/brouillon-get' || url.pathname === '/reunion-sujets' || url.pathname === '/reunion-sujets-admin' || url.pathname === '/reunion-get'))) {
 return new Response('Méthode non autorisée', { status: 405, headers: corsHeaders });
 }
 
@@ -8619,6 +8619,50 @@ return jsonError('Erreur lecture stats collaborateur : ' + String(e), 500, corsH
 //  - matricules : vendeurs (table collab_stats_mensuel, dernier envoi de chaque mois)
 //  - codes : magasins (table store_stats, dernier envoi de chaque mois, mois lu dans date_extraction)
 // Lecture seule ; mêmes droits que /collab-stats (jeton partagé PEDLV).
+// Focus du jour (28/12/2026) : actions proposées par PEDLV pour le Lancement de journée
+// de Suivi managers. POST = envoi par PEDLV (à chaque génération du rapport, une ligne par
+// magasin, écrasée), GET = lecture par Suivi managers (?magasin_code=).
+if (url.pathname === '/focus-jour') {
+const storeToken = request.headers.get('X-Store-Token');
+if (storeToken !== STORE_SECRET) return jsonError('Non autorisé', 401, corsHeaders);
+if (!env.DB) return jsonError('Base D1 non liée au Worker', 500, corsHeaders);
+try {
+await env.DB.prepare('CREATE TABLE IF NOT EXISTS focus_jour (magasin_code TEXT PRIMARY KEY, magasin TEXT, periode TEXT, date_extraction TEXT, focus_json TEXT, maj TEXT)').run();
+if (request.method === 'GET') {
+const code = url.searchParams.get('magasin_code');
+if (!code) return jsonError('magasin_code requis', 400, corsHeaders);
+const row = await env.DB.prepare('SELECT magasin, periode, date_extraction, focus_json, maj FROM focus_jour WHERE magasin_code = ?').bind(String(code)).first();
+let focus = null;
+try { focus = row ? JSON.parse(row.focus_json || 'null') : null; } catch (e) {}
+return new Response(JSON.stringify({ ok: true, focus, periode: row ? row.periode : null, dateExtraction: row ? row.date_extraction : null, maj: row ? row.maj : null }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+}
+const b = await request.json();
+const f = b && b.focus;
+if (!f || typeof f !== 'object') return jsonError('focus requis', 400, corsHeaders);
+let code = b.codeMagasin ? String(b.codeMagasin) : '';
+if (!code && b.magasin) {
+const stores = await getMagasinsServerSide();
+const st = stores.find(x => normalizeName(x.libelle) === normalizeName(b.magasin));
+if (st) code = String(st.code);
+}
+if (!code) return jsonError('Magasin non identifié', 422, corsHeaders);
+const cut = (v, n) => String(v == null ? '' : v).slice(0, n);
+const liste = (a, champs) => (Array.isArray(a) ? a : []).slice(0, 6).map(x => { const o = {}; champs.forEach(([k, n]) => { o[k] = cut(x && x[k], n); }); return o; });
+const propre = {
+periode: cut(f.periode, 40),
+equipe: liste(f.equipe, [['k', 10], ['levier', 60], ['texte', 200], ['contexte', 160]]).map((o, i) => ({ ...o, systemique: !!(f.equipe[i] && f.equipe[i].systemique) })),
+individuelles: liste(f.individuelles, [['k', 10], ['levier', 60], ['texte', 240], ['pour', 60]]),
+entraide: liste(f.entraide, [['k', 10], ['levier', 60], ['aidant', 60], ['aidantVal', 30], ['pour', 60], ['texte', 260]]),
+};
+await env.DB.prepare(`INSERT INTO focus_jour (magasin_code, magasin, periode, date_extraction, focus_json, maj) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(magasin_code) DO UPDATE SET magasin = excluded.magasin, periode = excluded.periode, date_extraction = excluded.date_extraction, focus_json = excluded.focus_json, maj = excluded.maj`)
+.bind(code, cut(b.magasin, 120), cut(b.periode, 40), cut(b.dateExtraction, 40), JSON.stringify(propre), new Date().toISOString()).run();
+return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+} catch (e) {
+return jsonError('Erreur focus du jour : ' + String(e), 500, corsHeaders);
+}
+}
+
 if (url.pathname === '/pedlv-historique') {
 const storeToken = request.headers.get('X-Store-Token');
 if (storeToken !== STORE_SECRET) return jsonError('Non autorisé', 401, corsHeaders);
