@@ -56,4 +56,13 @@ ok(r.lignes.find(l => l.matricule === '500').resultats.prorata, 0.4);
 r = await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '500', mode: 'retenu', choix: '1086' }); assert.equal(r.ok, true);
 r = await appel('calcul', 'ALL'); const a2 = r.lignes.find(l => l.matricule === '500');
 assert.equal(a2.magasin, 'NANTES - LA BEAUJOIRE'); ok(a2.resultats.prorata, 0.5);
+// Moyenne 2027 : Ana répartie 40 % magasin / 60 % camion compte pour 0,4 dans la moyenne du magasin ; Cléo (seule) compte pour 1
+await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '500', mode: 'repartition', parts: [{ code: '1086', part: 40 }, { code: '1301', part: 60 }] });
+await appel('saisie', 'ALL', { code: '1086', matricule: '500', parAr: true, objectif2027: 200000 });
+await appel('saisie', 'ALL', { code: '1086', matricule: '700', parAr: true, objectif2027: 300000 });
+r = await appel('equipe?code=1086', 'Ar1');
+assert.equal(r.moyenne.n, 2); assert.equal(r.moyenne.valeur, Math.round((200000 * 0.4 + 300000) / 1.4)); // 271 429 €
+// Sans répartition : moyenne simple (250 000 €)
+await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '500', mode: 'defaut' });
+r = await appel('equipe?code=1086', 'Ar1'); assert.equal(r.moyenne.valeur, 250000);
 console.log('entretien annuel OC Mobile : OK');

@@ -248,18 +248,27 @@ function margesEnveloppe(l) {
 async function moyenneEquipe(env, r, code) {
   const saisies = {};
   ((await env.DB.prepare('SELECT matricule, data_json FROM ea_saisies WHERE code = ?').bind(code).all()).results || []).forEach(x => { try { saisies[x.matricule] = JSON.parse(x.data_json); } catch (e) { } });
-  const regl = await lireReglages(env), valeurs = [], sousMin = [];
-  (await membres(env, r, code)).forEach(l => {
+  const regl = await lireReglages(env), valeurs = [], poids = [], sousMin = [];
+  const membresEq = await membres(env, r, code);
+  // 27/12/2026 : collaborateur réparti sur plusieurs points de vente (camion compris) : son objectif 2027 compte dans la moyenne de chaque point de vente
+  // au prorata de sa présence (part saisie dans « Plusieurs magasins ») ; la saisie est lue où qu'elle ait été faite
+  const partDe = l => { const mu = l.multi; if (!mu || mu.mode !== 'repartition' || !Array.isArray(mu.parts)) return 1; const x = mu.parts.find(y => sansZeros(y.code) === sansZeros(code)); return x ? Math.max(0, Number(x.part) / 100) : 0; };
+  for (const l of membresEq) if (l.multi && l.multi.mode === 'repartition' && !saisies[l.matricule]) {
+    const x = await env.DB.prepare('SELECT data_json FROM ea_saisies WHERE matricule = ? ORDER BY maj_le DESC').bind(String(l.matricule)).first();
+    if (x) { try { saisies[l.matricule] = JSON.parse(x.data_json); } catch (e) { } }
+  }
+  membresEq.forEach(l => {
     const sa = saisies[l.matricule]; if (!sa || sa.absent || sa.objectif2027 == null) return;
     const v = Number(sa.objectif2027); if (!Number.isFinite(v)) return;
-    valeurs.push(v);
+    const w = partDe(l); if (!(w > 0)) return;
+    valeurs.push(v); poids.push(w);
     let min = regl.objectifMinimum;
     if (l.heures > 0 && l.heures < PARAMS.heuresPleinTemps) min *= l.heures / PARAMS.heuresPleinTemps;
     if (l.agenda && l.agenda.tauxPresence != null) min *= Math.max(0, Math.min(100, l.agenda.tauxPresence)) / 100;
     min = Math.round(min);
     if (min > 0 && v < min) sousMin.push({ matricule: l.matricule, nom: ((l.prenom || '') + ' ' + (l.nom || '')).trim(), objectif: Math.round(v), minimum: min });
   });
-  const n = valeurs.length, valeur = n ? Math.round(valeurs.reduce((a, b) => a + b, 0) / n) : null;
+  const n = valeurs.length, totPoids = poids.reduce((a, b) => a + b, 0), valeur = n && totPoids > 0 ? Math.round(valeurs.reduce((a, b, i) => a + b * poids[i], 0) / totPoids) : null;
   const der = await env.DB.prepare('SELECT statut, moyenne, motif, demande_par, maj_le, sous_min FROM ea_derogations WHERE code = ?').bind(code).first();
   const seuilMoyenne = regl.seuilMoyenne;
   const sous = valeur != null && valeur < seuilMoyenne;
