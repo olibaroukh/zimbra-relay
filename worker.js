@@ -4410,11 +4410,14 @@ m: { su: { _content: subject }, e: [{ t: 't', a: to }], mp: { ct: 'text/html', c
 if (!sendResp.ok) throw new Error('Envoi email échoué (' + sendResp.status + ')');
 }
 
-async function generateWeeklyReport(env, override) {
-const { from, to, bilans, byAR } = await getWeekData(env, override);
+async function generateWeeklyReport(env, override, vues = []) {
+const { from, to, bilans, byAR: byARreel } = await getWeekData(env, override);
 const stores = await getMagasinsServerSide();
 const storeStatsMap = await getStoreStatsMap(env);
-const coverage = buildArStoreCoverage(stores, storeStatsMap);
+const coverageReel = buildArStoreCoverage(stores, storeStatsMap);
+vuesAvecCles(vues, stores);
+const byAR = { ...byARreel }, byVue = {};
+const coverage = { ...coverageReel };
 const unmatchedNames = findUnmatchedStoreStatsNames(stores, storeStatsMap);
 const hasStoreStats = Object.keys(storeStatsMap).length > 0;
 const kaizenNotStartedByAR = await getKaizenNotStartedByAR(env);
@@ -4423,6 +4426,15 @@ const kaizenNotStartedByAR = await getKaizenNotStartedByAR(env);
 // dimanche (generateComHebdoForAR) — sinon un AR sans bilan cette semaine
 // mais actif sur Observations Terrain ressortait à tort avec une synthèse vide.
 const { byAR: obsByAR } = await getObservationsGroupedByAR(env, stores);
+// 27/12/2026 : périmètres des destinataires non animateurs (franchisés, directeurs pays, direction) : même synthèse, sur leurs magasins
+for (const v of vues) {
+const libs = vueLibelles(stores, v);
+if (!libs.size) continue;
+byAR[v.cle] = byVue[v.cle] = vueBilans(bilans, v);
+coverage[v.cle] = buildArStoreCoverage(vueStores(stores, v), storeStatsMap)[v.cle] || { withData: [], withoutData: [] };
+kaizenNotStartedByAR[v.cle] = Object.values(kaizenNotStartedByAR).flat().filter(n => libs.has(n));
+obsByAR[v.cle] = Object.values(obsByAR).flat().filter(r => v.codes.has(String(r.storeCode)));
+}
 
 const sections = Object.entries(byAR).map(([ar, list]) => {
 const parts = [];
@@ -4477,7 +4489,10 @@ byArBullets = { 'Erreur': ['Erreur génération synthèse IA : ' + JSON.stringif
 }
 
 const subject = `Bilan hebdomadaire réseau — semaine du ${from.split('-').reverse().join('/')} au ${to.split('-').reverse().join('/')}`;
-return { subject, from, to, byAR, byArBullets, coverage, unmatchedNames, debugInfo };
+// les synthèses des vues sont mises à part : le mail d'Olivier (réseau) n'en tient pas compte
+const byVueBullets = {};
+for (const v of vues) if (byArBullets[v.cle]) { byVueBullets[v.cle] = byArBullets[v.cle]; delete byArBullets[v.cle]; }
+return { subject, from, to, byAR: byARreel, byVue, byVueBullets, byArBullets, coverage: coverageReel, unmatchedNames, debugInfo };
 }
 
 function formatHumeur(v) { return v === null || v === undefined ? '—' : v.toFixed(1); }
@@ -4530,13 +4545,18 @@ return results;
 } catch(e) { return []; }
 }
 
-async function generateMonthlyReport(env, override) {
+async function generateMonthlyReport(env, override, vues = []) {
 const { from, to } = override || mostRecentMonthRange();
 const { byAR } = await getWeekData(env, { from, to });
+const storesRef = await getMagasinsServerSide();
+vuesAvecCles(vues, storesRef);
 const weeklyRows = await getWeeklyReportsForRange(env, from, to);
 const arStats = computeArStats(byAR);
 const mois = from.slice(0, 7);
 const kaizenByAR = await getKaizenMonthByAR(env, mois);
+// 27/12/2026 : périmètres des destinataires non animateurs (synthèses hebdo enregistrées sous leur nom, Kaizen de leurs magasins)
+const kzReel = Object.values(kaizenByAR).flat();
+for (const v of vues) { const libs = vueLibelles(storesRef, v); if (libs.size) kaizenByAR[v.cle] = kzReel.filter(k => libs.has(k.libelle)); }
 
 const bilanHebdoByScope = {};
 const comHebdoByScope = {};
@@ -4547,6 +4567,7 @@ target[r.scope].push(`Semaine du ${r.week_from} :\n${r.content}`);
 });
 
 const allARs = Array.from(new Set([...Object.keys(byAR), ...Object.keys(kaizenByAR)]));
+vues.forEach(v => { if (kaizenByAR[v.cle] && !allARs.includes(v.cle)) allARs.push(v.cle); });
 const sections = allARs.map(ar => {
 const parts = [`=== ${ar} ===`];
 const bh = bilanHebdoByScope[ar] || [];
@@ -4590,7 +4611,9 @@ byArBullets = { 'Erreur': ['Erreur génération synthèse IA : ' + JSON.stringif
 }
 
 const subject = `Bilan mensuel réseau — ${moisLabel(from)}`;
-return { subject, from, to, byAR, arStats, byArBullets, weeklyRowsCount: weeklyRows.length };
+const byVueBullets = {};
+for (const v of vues) if (byArBullets[v.cle]) { byVueBullets[v.cle] = byArBullets[v.cle]; delete byArBullets[v.cle]; }
+return { subject, from, to, byAR, arStats, byArBullets, byVueBullets, weeklyRowsCount: weeklyRows.length };
 }
 
 // Tableau taux entretiens / lancements par magasin (phase 3, 18/09 — révisé
@@ -4614,19 +4637,31 @@ let liste = null;
 if (_suiviBinding && typeof _suiviBinding.mailsDestinataires === 'function') {
 try { const l = await _suiviBinding.mailsDestinataires(typeId); if (Array.isArray(l)) liste = l; } catch (e) { console.error('Destinataires du mail ' + typeId + ' indisponibles :', e); }
 }
-if (!liste) return { arOk: () => true, reseau: [OLIVIER_EMAIL] };
-const m = new Map(liste.map(x => [String(x.email).toLowerCase(), !!x.recoit]));
-const reseau = liste.filter(x => x.categorie === 'direction' && x.recoit).map(x => String(x.email).toLowerCase());
-return { arOk: email => m.get(String(email || '').toLowerCase()) === true, reseau: liste.some(x => x.categorie === 'direction') ? reseau : [OLIVIER_EMAIL] };
+if (!liste) return { arOk: () => true, reseau: [OLIVIER_EMAIL], vues: [] };
+// mode : ar (son mail d'animateur) | reseau (copie du mail du réseau complet) | vue (mail rédigé sur son périmètre) ; absent = ancien format
+const m = new Map(liste.filter(x => !x.mode || x.mode === 'ar').map(x => [String(x.email).toLowerCase(), !!x.recoit]));
+const reseau = liste.filter(x => x.recoit && (x.mode ? x.mode === 'reseau' : x.categorie === 'direction')).map(x => String(x.email).toLowerCase());
+const vues = liste.filter(x => x.recoit && x.mode === 'vue' && (x.codes || []).length).map(x => ({ nom: x.nom || x.email, email: String(x.email).toLowerCase(), codes: new Set(x.codes.map(String)), perimetreLibelle: x.perimetreLibelle || '' }));
+return { arOk: email => m.get(String(email || '').toLowerCase()) === true, reseau: liste.some(x => x.mode === 'reseau' || x.categorie === 'direction') ? reseau : [OLIVIER_EMAIL], vues };
 }
+// Vues (périmètres de destinataires non animateurs) : chaque vue devient un « pseudo-animateur » qui porte son nom (clé unique) sur les magasins de son périmètre.
+function vuesAvecCles(vues, stores) {
+const reels = new Set(stores.map(x => normalizeName(x.animateur)).filter(Boolean));
+vues.forEach(v => { v.cle = reels.has(normalizeName(v.nom)) ? `${v.nom} (périmètre)` : v.nom; });
+return vues;
+}
+const vueStores = (stores, v) => stores.filter(x => v.codes.has(String(x.code))).map(x => ({ ...x, animateur: v.cle, animateurEmail: v.email }));
+const vueLibelles = (stores, v) => new Set(vueStores(stores, v).map(x => x.libelle));
+const vueBilans = (bilans, v) => bilans.filter(b => v.codes.has(String(bilanMagasinCode(b))));
+const vueRelabel = (liste, libs, v) => liste.filter(i => libs.has(i.libelleMagasin || i.libelle)).map(i => ({ ...i, animateur: v.cle }));
 // Copie « réseau » : même mail pour chaque personne de la direction cochée.
 async function envoyerReseau(env, filtre, mail) {
 for (const to of filtre.reseau) { try { await zimbraSendMail(env, { ...mail, to }); } catch (e) { console.error('Envoi mail réseau échoué pour', to, e); } }
 }
 async function sendMonthlyReport(env, override) {
 const filtre = await filtreMail('bilan-mensuel');
-const { subject, arStats, byArBullets } = await generateMonthlyReport(env, override);
-const stores = await getMagasinsServerSide();
+const { subject, arStats, byArBullets, byVueBullets } = await generateMonthlyReport(env, override, filtre.vues);
+let stores = await getMagasinsServerSide();
 // 26/09 : le bilan mensuel part le 1er — on calcule le mois écoulé (même
 // plage que generateMonthlyReport), pas le mois qui commence.
 const moisBilan = (override || mostRecentMonthRange()).from.slice(0, 7);
@@ -4641,10 +4676,13 @@ const olivierBullets = htmlBulletSections(byArBullets);
 const olivierSuiviManagers = htmlEntretiensLancementsTable(stores.filter(s => s.animateur), entretiensLancementsMap, moisBilanLabel);
 await envoyerReseau(env, filtre, { subject, bodyHtml: wrapEmailBody(olivierTable + olivierBullets + olivierSuiviManagers) });
 
-for (const [ar, bullets] of Object.entries(byArBullets)) {
+// 27/12/2026 : destinataires non animateurs = « pseudo-animateurs » sur les magasins de leur périmètre seulement
+const estVue = {};
+for (const v of filtre.vues) { if (!vueLibelles(stores, v).size) continue; estVue[v.cle] = true; stores = [...stores, ...vueStores(stores, v)]; }
+for (const [ar, bullets] of Object.entries({ ...byArBullets, ...byVueBullets })) {
 if (ar === 'Erreur') continue;
 const arEmail = getArEmail(stores, ar);
-if (!arEmail || !filtre.arOk(arEmail)) continue;
+if (!arEmail || (!estVue[ar] && !filtre.arOk(arEmail))) continue;
 const arBulletsHtml = htmlBulletSections({ [ar]: bullets });
 const arStoresList = stores.filter(s => s.animateur === ar);
 const arSuiviManagers = htmlEntretiensLancementsTable(arStoresList, entretiensLancementsMap, moisBilanLabel);
@@ -4670,17 +4708,18 @@ return title + htmlStatsTable(['Magasin', 'Collaborateurs pilotés', 'Jours avec
 
 async function sendWeeklyReport(env, override, arFilter) {
 const filtre = await filtreMail('bilan-hebdo');
-const { subject, from, to, byAR, byArBullets, coverage, unmatchedNames } = await generateWeeklyReport(env, override);
-const stores = await getMagasinsServerSide();
+const vues = arFilter ? [] : filtre.vues;
+const { subject, from, to, byAR, byVue, byVueBullets, byArBullets, coverage, unmatchedNames } = await generateWeeklyReport(env, override, vues);
+let stores = await getMagasinsServerSide();
 const storeStatsCountMap = await getStoreStatsCountMap(env);
 const lastVisitMap = await getLastVisitMap(env);
 const lastObservationMap = await getLastObservationMap(env);
 const lastBilanSnapshots = await getLastBilanSnapshots(env);
-const stuckActionsAll = computeStuckActions(stores, lastBilanSnapshots);
+let stuckActionsAll = computeStuckActions(stores, lastBilanSnapshots);
 const storeStatsMap = await getStoreStatsMap(env);
-const stuckPedlvAll = await computeStuckPedlvItemsForStores(env, stores, storeStatsMap);
+let stuckPedlvAll = await computeStuckPedlvItemsForStores(env, stores, storeStatsMap);
 const entretiensLancementsMap = await getEntretiensLancementsMap(env);
-const suivisEnRetardAll = await getSuivisEnRetard(env, stores);
+let suivisEnRetardAll = await getSuivisEnRetard(env, stores);
 const todayISO = new Date().toISOString().slice(0, 10);
 const overdueAll = computeOverdueStores(stores, lastVisitMap, todayISO, lastObservationMap);
 const lastVisitByLibelle = {};
@@ -4718,13 +4757,25 @@ await envoyerReseau(env, filtre, { subject, bodyHtml: wrapEmailBody(olivierTable
 await saveWeeklyReport(env, 'bilan_hebdo', 'ALL', from, to, bulletsToText(byArBullets));
 }
 
-for (const [ar, bullets] of Object.entries(byArBullets)) {
+// 27/12/2026 : les périmètres des destinataires non animateurs rejoignent la boucle comme des « pseudo-animateurs »
+// (magasins, bilans et listes de leur périmètre seulement ; jamais ceux des autres)
+const estVue = {};
+for (const v of vues) {
+const libs = vueLibelles(stores, v); if (!libs.size) continue;
+estVue[v.cle] = true;
+stores = [...stores, ...vueStores(stores, v)];
+stuckActionsAll = [...stuckActionsAll, ...vueRelabel(stuckActionsAll, libs, v)];
+stuckPedlvAll = [...stuckPedlvAll, ...vueRelabel(stuckPedlvAll, libs, v)];
+suivisEnRetardAll = [...suivisEnRetardAll, ...vueRelabel(suivisEnRetardAll, libs, v)];
+byAR[v.cle] = byVue[v.cle] || [];
+}
+for (const [ar, bullets] of Object.entries({ ...byArBullets, ...byVueBullets })) {
 if (ar === 'Erreur') continue;
 if (arFilter && normalizeName(ar) !== normalizeName(arFilter)) continue;
 if (!arFilter) await saveWeeklyReport(env, 'bilan_hebdo', ar, from, to, bulletsToText({ [ar]: bullets }));
 
 const arEmail = getArEmail(stores, ar);
-if (!arEmail || (!arFilter && !filtre.arOk(arEmail))) continue;
+if (!arEmail || (!arFilter && !estVue[ar] && !filtre.arOk(arEmail))) continue;
 const arBilans = byAR[ar] || [];
 const arStores = stores.filter(s => normalizeName(s.animateur) === normalizeName(ar));
 const storeStats = arStores.length ? computeFullStoreStats(arStores, arBilans, lastObservationMap) : computeStoreStats(arBilans);
@@ -4799,6 +4850,19 @@ subject: `⚠️ Relance visite — ${subjectBits.join(' · ')}`,
 bodyHtml: wrapEmailBody(htmlOverdueSection(overdue, 'de votre périmètre') + htmlHealthDigestSection(digest, 'de votre périmètre', noDataByAr[ar] || [])),
 });
 } catch(e) { console.error('Envoi relance visite échoué pour', ar, e); }
+}
+
+// 27/12/2026 : même relance pour les destinataires non animateurs (franchisés, directeurs pays, direction), sur leur périmètre seulement
+for (const v of filtre.vues) {
+const dansVue = x => v.codes.has(String(x.code));
+const overdue = overdueAll.filter(dansVue), digest = healthDigestAll.filter(dansVue), noData = noDataAll.filter(dansVue);
+if (!overdue.length && !digest.length) continue;
+const bits = [];
+if (overdue.length) bits.push(`${overdue.length} en retard`);
+if (digest.length) bits.push(`${digest.length} à surveiller`);
+try {
+await zimbraSendMail(env, { to: v.email, subject: `⚠️ Relance visite — ${bits.join(' · ')}`, bodyHtml: wrapEmailBody(htmlOverdueSection(overdue, 'de votre périmètre') + htmlHealthDigestSection(digest, 'de votre périmètre', noData)) });
+} catch(e) { console.error('Envoi relance visite échoué pour', v.email, e); }
 }
 
 try {
