@@ -8614,6 +8614,65 @@ return jsonError('Erreur lecture stats collaborateur : ' + String(e), 500, corsH
 }
 }
 
+// PEDLV (27/12/2026) : historique mensuel pour la tendance des actions prioritaires.
+// POST { matricules:[…], codes:[…], avant:'AAAA-MM', mois:4 } → mois strictement antérieurs à `avant`.
+//  - matricules : vendeurs (table collab_stats_mensuel, dernier envoi de chaque mois)
+//  - codes : magasins (table store_stats, dernier envoi de chaque mois, mois lu dans date_extraction)
+// Lecture seule ; mêmes droits que /collab-stats (jeton partagé PEDLV).
+if (url.pathname === '/pedlv-historique') {
+const storeToken = request.headers.get('X-Store-Token');
+if (storeToken !== STORE_SECRET) return jsonError('Non autorisé', 401, corsHeaders);
+if (!env.DB) return jsonError('Base D1 non liée au Worker', 500, corsHeaders);
+try {
+const body = await request.json();
+const avant = /^\d{4}-\d{2}$/.test(String(body.avant || '')) ? String(body.avant) : null;
+if (!avant) return jsonError('Champ avant requis (AAAA-MM)', 400, corsHeaders);
+const nbMois = Math.min(6, Math.max(1, parseInt(body.mois, 10) || 4));
+const matricules = (Array.isArray(body.matricules) ? body.matricules : []).map(x => String(x).trim()).filter(Boolean).slice(0, 60);
+const codes = (Array.isArray(body.codes) ? body.codes : []).map(x => String(x).trim()).filter(Boolean).slice(0, 400);
+const num = v => (v === null || v === undefined || !isFinite(Number(v))) ? null : Number(v);
+const sortie = {};
+
+if (matricules.length) {
+const matKey = m => String(m).trim().replace(/^0+/, '');
+const keys = [...new Set(matricules.map(matKey))];
+const { results } = await env.DB.prepare(
+`SELECT matricule, periode, pm_opt, mdc, nb_vente_opt, sop, tx_concret_opt, pack_confort_pct, pack_confort_pm
+FROM collab_stats_mensuel WHERE LTRIM(matricule, '0') IN (${keys.map(() => '?').join(',')}) AND periode < ? ORDER BY periode DESC`
+).bind(...keys, avant).all();
+const parCle = {};
+for (const r of results || []) {
+const k = matKey(r.matricule);
+(parCle[k] = parCle[k] || []).push({ periode: r.periode, pm: num(r.pm_opt), mdc: num(r.mdc), nb: num(r.nb_vente_opt), sop: num(r.sop), tc: num(r.tx_concret_opt), pack: num(r.pack_confort_pct), pmpc: num(r.pack_confort_pm) });
+}
+for (const m of matricules) { const l = parCle[matKey(m)]; if (l && l.length) sortie[m] = l.slice(0, nbMois); }
+}
+
+if (codes.length) {
+const { results } = await env.DB.prepare(
+`SELECT id, code_magasin, date_extraction, panier_moyen, taux_tc, taux_sop, taux_mdc, taux_pack_confort, pm_pack_confort, nb_vente_opt
+FROM store_stats WHERE code_magasin IN (${codes.map(() => '?').join(',')}) AND created_at >= datetime('now', '-8 months') ORDER BY id ASC`
+).bind(...codes).all();
+const parCodeMois = {};
+for (const r of results || []) {
+const mm = String(r.date_extraction || '').match(/(\d{2})\/(\d{2})\/(\d{4})/);
+if (!mm) continue;
+const periode = mm[3] + '-' + mm[2];
+if (periode >= avant) continue;
+// lignes triées par id croissant : la dernière écrase les précédentes du même mois
+(parCodeMois[String(r.code_magasin)] = parCodeMois[String(r.code_magasin)] || {})[periode] = { periode, pm: num(r.panier_moyen), tc: num(r.taux_tc), sop: num(r.taux_sop), mdc: num(r.taux_mdc), pack: num(r.taux_pack_confort), pmpc: num(r.pm_pack_confort), nb: num(r.nb_vente_opt) };
+}
+for (const c of codes) {
+const mois = parCodeMois[c]; if (!mois) continue;
+sortie[c] = Object.values(mois).sort((a, b) => (a.periode < b.periode ? 1 : -1)).slice(0, nbMois);
+}
+}
+return new Response(JSON.stringify({ ok: true, historique: sortie }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+} catch (e) {
+return jsonError('Erreur lecture historique PEDLV : ' + String(e), 500, corsHeaders);
+}
+}
+
 if (url.pathname === '/collab-stats-capture') {
 const storeToken = request.headers.get('X-Store-Token');
 if (storeToken !== STORE_SECRET) return jsonError('Non autorisé', 401, corsHeaders);
