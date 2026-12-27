@@ -422,6 +422,7 @@ export async function traiterEntretienAnnuel(ctx) {
           // 15/12/2026 : prorata de l'augmentation (présence des alternants, absences), mutation, forçage (détail réservé à Olivier)
           prorata: l.manuel || !l.agenda ? null : { tauxPresence: l.agenda.tauxPresence, joursEcole: l.agenda.joursEcole, joursAbsence: l.agenda.joursAbsence, tauxAbsence: l.agenda.tauxAbsence, absenceRetenue: l.agenda.absenceRetenue, seuilAbsenceJours: l.agenda.seuilAbsenceJours, moisCouverts: l.agenda.moisCouverts, coefAugmentation: c.prorataAugmentation ? c.prorataAugmentation.coef : null, montantAvant: c.prorataAugmentation ? c.prorataAugmentation.montantAvant : null },
           mutation: l.mutation || null,
+          ocm: (() => { const c = (l.codes || []).map(String).find(x => (r.ocm || []).some(y => String(y.code) === x)); return c ? { code: c, libelle: libMag[c] || c } : null; })(),
           multiMagasins: (l.codes || []).length > 1 ? { codes: l.codes.map(c => ({ code: String(c), libelle: (libMag[String(c)] || String(c)) })), choix: l.multi || null } : null,
           forcage: c.forcage ? (estAdmin ? { ...c.forcage, calculeAvant: c.calculeAvantForcage || null } : { actif: true }) : null,
           enveloppeMarges: vueManager ? null : margesEnveloppe(l),

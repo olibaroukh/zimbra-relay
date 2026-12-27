@@ -36,22 +36,22 @@ const ok = (a, b) => assert.ok(Math.abs(a - b) < 0.011, a + ' ≠ ' + b);
 let r = await appel('calcul', 'ALL'); assert.equal(r.ok, true);
 const L = m => r.lignes.find(l => l.matricule === m);
 assert.deepEqual(r.ocm, [{ code: '1301', libelle: 'OC MOBILE NANTES' }]);
-// Ana (magasin + camion) : évaluée sur le camion par défaut, objectif individuel gardé à 275 000 € (objectif du camion 300 000 € : aucun prorata)
+// Ana (magasin + camion) : évaluée sur le camion par défaut ; résultats 2026 comme pour un magasin (objectif du camion 300 000 € → prorata 0,3 sur l'objectif individuel)
 assert.equal(L('500').magasin, 'OC MOBILE NANTES'); assert.equal(L('500').resultats.objectifMagasin, 300000);
-ok(L('500').resultats.prorata, 1); ok(L('500').resultats.objectifProrata, 275000); assert.equal(L('500').resultats.caPersoAtteint, true); assert.equal(L('500').resultats.caMagasinAtteint, true);
+ok(L('500').resultats.prorata, 0.3); ok(L('500').resultats.objectifProrata, 82500); assert.equal(L('500').resultats.caPersoAtteint, true); assert.equal(L('500').resultats.caMagasinAtteint, true);
 // Bob (camion seulement) : présent dans le calcul ; 270 000 € < 275 000 € : objectif non atteint
-assert.ok(L('600')); ok(L('600').resultats.objectifProrata, 275000); assert.equal(L('600').resultats.caPersoAtteint, false);
+assert.ok(L('600')); ok(L('600').resultats.objectifProrata, 82500); assert.equal(L('600').resultats.caPersoAtteint, true);
 // Cléo (magasin seul, objectif 500 000 € → prorata 0,5) : règle inchangée
 ok(L('700').resultats.prorata, 0.5); ok(L('700').resultats.objectifProrata, 137500); assert.equal(L('700').resultats.caPersoAtteint, true);
 // Écran d'équipe du magasin : Ana y figure avec le choix « magasin / camion » libellé
 r = await appel('equipe?code=1086', 'Ar1'); assert.equal(r.ok, true);
-const ana = r.equipe.find(x => x.matricule === '500'); assert.ok(ana);
+const ana = r.equipe.find(x => x.matricule === '500'); assert.ok(ana); assert.deepEqual(ana.ocm, { code: '1301', libelle: 'OC MOBILE NANTES' }); assert.equal(r.equipe.find(x => x.matricule === '700').ocm, null);
 assert.deepEqual(ana.multiMagasins.codes.map(c => c.libelle), ['NANTES - LA BEAUJOIRE', 'OC MOBILE NANTES']);
-// Choix de l'équipe : répartition 50 / 50 magasin / camion → prorata (0,5 pour le magasin, 1 pour le camion) = 0,75
+// Choix de l'équipe : répartition 50 / 50 magasin / camion → prorata (0,5 magasin, 0,3 camion) = 0,4
 r = await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '500', mode: 'repartition', parts: [{ code: '1086', part: 50 }, { code: '1301', part: 50 }] });
 assert.equal(r.ok, true);
 r = await appel('calcul', 'ALL');
-ok(r.lignes.find(l => l.matricule === '500').resultats.prorata, 0.75);
+ok(r.lignes.find(l => l.matricule === '500').resultats.prorata, 0.4);
 // Choix « magasin retenu » = le magasin : prorata 0,5
 r = await appel('multi-magasins', 'Ar1', { code: '1086', matricule: '500', mode: 'retenu', choix: '1086' }); assert.equal(r.ok, true);
 r = await appel('calcul', 'ALL'); const a2 = r.lignes.find(l => l.matricule === '500');
