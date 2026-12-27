@@ -725,8 +725,7 @@ clotures.map(c => [c.libelle, c.animateur || '—', `${c.score} / ${c.scoreMax}`
 ) : `<p style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#2C2C2A;margin:0 0 16px">Aucun audit clôturé ce mois-ci.</p>`;
 const nonFaitsLabels = nonFaits.map(s => `${s.libelle} (${s.animateur || '—'})`);
 const stuckItemsHtmlReseau = htmlStuckKaizenItemsSection(stuckKaizenItemsAll, 'du réseau');
-await zimbraSendMail(env, {
-to: OLIVIER_EMAIL,
+await envoyerReseau(env, await filtreMail('kaizen-reseau'), {
 subject: `Kaizen — clôture ${moisLbl} — réseau`,
 bodyHtml: wrapEmailBody(tableReseau + nonFaitsHtml(nonFaitsLabels, `Magasins sans aucun audit Kaizen ce mois-ci (${nonFaits.length})`) + stuckItemsHtmlReseau),
 });
@@ -1127,6 +1126,7 @@ return { ok: true, detail: `Rappel envoyé à ${n} AR` };
 // Le 1er de chaque mois, chaque animateur reçoit la liste de ses succursales et le lien vers l'écran de saisie de Suivi Stats.
 async function envoyerRappelMlme(env) {
 _suiviBinding = env.SUIVI || null; _suiviEnvDB = env.DB || null;
+const filtre = await filtreMail('rappel-mlme');
 const stores = (await getMagasinsServerSide()).filter(s => s.statut !== 'franchise' && s.animateurEmail);
 const parAr = {};
 stores.forEach(s => { (parAr[s.animateurEmail.toLowerCase()] = parAr[s.animateurEmail.toLowerCase()] || { nom: s.animateur, mags: [] }).mags.push(s); });
@@ -1134,6 +1134,7 @@ const lien = 'https://olibaroukh.github.io/suivi-stats/#mlme';
 const mois = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'][new Date().getMonth()];
 let n = 0;
 for (const [email, a] of Object.entries(parAr)) {
+if (!filtre.arOk(email)) continue;
 const liste = a.mags.map(s => `<li>${s.libelle} (${s.code})</li>`).join('');
 await zimbraSendMail(env, { to: email, subject: `Managers Leaders et Magasins d’Excellence – saisie de ${mois}`,
 bodyHtml: `<p>Bonjour ${a.nom || ''},</p><p>Merci de mettre à jour, pour chacune de tes succursales, les critères à saisir des <b>Managers Leaders et Magasins d’Excellence</b> (formation, retour terrain, planning, retours, dress code, vocabulaire, savoir-être) :</p><ul>${liste}</ul><p><a href="${lien}">Ouvrir l’écran de saisie dans Suivi Stats</a> (connexion avec ton compte Zimbra).</p><p>Les autres critères se calculent automatiquement.</p><p>Olivier</p>` });
@@ -4971,6 +4972,7 @@ for (const it of items) {
 
 let sent = 0;
 const erreurs = [];
+const filtreObs = await filtreMail('obs-fin-journee');
 for (const [magasinRecu, obsList] of Object.entries(byMagasin)) {
 const store = storeByName.get(normalizeName(magasinRecu));
 const libelle = store ? store.libelle : magasinRecu;
@@ -4981,7 +4983,7 @@ const bodyHtml = wrapEmailBody(
 );
 const subject = `Observation terrain — ${dateAffichee} — ${libelle}`;
 try {
-await zimbraSendMail(env, { to: OLIVIER_EMAIL, subject, bodyHtml });
+await envoyerReseau(env, filtreObs, { subject, bodyHtml });
 sent++;
 } catch (e) {
 erreurs.push(`${magasinRecu}: ${String(e)}`);
@@ -5368,8 +5370,7 @@ return [mag.libelle, mag.code, mag.animateur || '', niveau != null ? niveau.toFi
 
 const table = htmlStatsTable(['Magasin', 'Code', 'AR', 'Niveau équipe'], rows);
 try {
-await zimbraSendMail(env, {
-to: OLIVIER_EMAIL,
+await envoyerReseau(env, await filtreMail('export-eval'), {
 subject: `Évaluation Équipe — export réseau ${annee}`,
 bodyHtml: wrapEmailBody(table),
 });
