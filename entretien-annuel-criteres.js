@@ -48,6 +48,9 @@ export const estAudio = poste => ['audioprothesiste', 'technicien audio'].includ
 // Résultats 2026 : seuil 1 000 000 € (contrat 2026) ; contrats 2027 : 1 100 000 €.
 export const SEUIL_PRORATA = { 2026: 1000000, 2027: 1100000 };
 export function prorataObjectif(objMag, seuil = SEUIL_PRORATA[2026]) { return nz(objMag) != null && objMag > 0 && objMag < seuil ? objMag / seuil : 1; }
+// 27/12/2026 : OC Mobile (camion, mag.ocm = true) : l'objectif de CA individuel reste celui de la personne (275 000 €), même si l'objectif
+// du camion est inférieur : jamais de prorata de taille. Les autres critères se mesurent comme pour un magasin.
+const prorataMag = (mag, seuil) => mag && mag.ocm ? 1 : prorataObjectif(mag && mag.objectif, seuil);
 
 // opts.proratiseTaille : l'objectif individuel est déjà proratisé à la taille du magasin (Cosium) : pas de second prorata.
 // opts.tauxPresence : taux de présence d'un alternant (journées école, 0 à 1) ; opts.proratisePresence : objectif déjà ajusté à la présence.
@@ -65,10 +68,10 @@ export function resultatsPersonne(personne, mag, opts) {
     objMagPondere = muts.reduce((t, m) => t + Number(m.mois) / totMois * (nz(m.mag.objectif) || 0), 0);
     caMagPondere = muts.reduce((t, m) => t + Number(m.mois) / totMois * (nz(m.mag.ca) == null ? 0 : m.mag.ca * f), 0);
     caMagasinAtteint = objMagPondere > 0 && caMagPondere >= objMagPondere;
-    pro = muts.reduce((t, m) => t + Number(m.mois) / totMois * prorataObjectif(m.mag.objectif, opts.seuilProrata), 0);
+    pro = muts.reduce((t, m) => t + Number(m.mois) / totMois * prorataMag(m.mag, opts.seuilProrata), 0);
   } else {
     caMagasinAtteint = !!(mag && nz(mag.objectif) && nz(mag.ca) != null && mag.ca * f >= mag.objectif);
-    pro = prorataObjectif(mag && mag.objectif, opts.seuilProrata);
+    pro = prorataMag(mag, opts.seuilProrata);
   }
   const proTaille = opts.proratiseTaille ? 1 : pro;
   const tp = opts.tauxPresence == null || opts.proratisePresence ? 1 : Math.max(0, Math.min(1, opts.tauxPresence));

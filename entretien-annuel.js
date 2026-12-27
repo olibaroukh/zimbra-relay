@@ -77,6 +77,9 @@ async function calculReseau(ctx, env) {
   // Succursales + les 4 franchises de FRANCHISES_INCLUSES (autres franchises hors périmètre) : filtre sur le type du référentiel
   const libelles = {}, succ = new Set(); let typesConnus = false;
   try { (await ctx.magasins()).forEach(m => { libelles[String(m.code)] = m.libelle || ''; if (m.type) typesConnus = true; if (m.type === 'Succursale' || FRANCHISES_INCLUSES.includes(String(m.code))) succ.add(String(m.code)); }); } catch (e) { }
+  // 27/12/2026 : OC Mobile succursales (camions, absents du référentiel des applis terrain) : comptés comme des succursales
+  const ocmCodes = new Set(); (res.ocm || []).forEach(o => { const c = String(o.code); ocmCodes.add(c); succ.add(c); if (!libelles[c]) libelles[c] = o.libelle || c; });
+  const magDe = c => { const m = (res.magasins || {})[String(c)]; return m && ocmCodes.has(String(c)) ? { ...m, ocm: true } : m; };
   const filtrer = typesConnus && succ.size > 0;
   // Année incomplète : le CA cumulé est projeté à fin décembre (× 12 / mois écoulés) pour comparer à l'objectif annuel
   const nbMois = Math.min(12, Math.max(1, parseInt(String(res.mois).slice(5, 7), 10) || 12));
@@ -102,17 +105,20 @@ async function calculReseau(ctx, env) {
     if (filtrer && !codes.length) continue; // personne rattachée uniquement à des franchises ou à l'international
     // 21/12/2026 : collaborateur sur plusieurs magasins : par défaut le 1er magasin ; au choix de l'équipe : un magasin retenu, ou une répartition en % (objectif et prorata pondérés)
     const mu = codes.length > 1 ? multis[mat(p.matricule)] : null; let code = codes[0] || null, multiOpts = null;
+    // OC Mobile : par défaut, la personne est évaluée sur son camion (objectif individuel de 275 000 € conservé) ; la fiche permet de choisir son magasin ou une répartition
+    const codeOcm = codes.find(c => ocmCodes.has(String(c)));
+    if (codeOcm && !mu) code = String(codeOcm);
     if (mu && mu.mode === 'retenu' && codes.map(String).includes(String(mu.code))) code = String(mu.code);
     else if (mu && mu.mode === 'repartition' && Array.isArray(mu.parts)) {
-      const ps = mu.parts.filter(x => codes.map(String).includes(String(x.code)) && (res.magasins || {})[String(x.code)]);
-      if (ps.length > 1) { code = String(ps.slice().sort((a, b) => b.part - a.part)[0].code); multiOpts = ps.map(x => ({ mag: (res.magasins || {})[String(x.code)], mois: Math.round(x.part * 12) / 100 })); }
+      const ps = mu.parts.filter(x => codes.map(String).includes(String(x.code)) && magDe(x.code));
+      if (ps.length > 1) { code = String(ps.slice().sort((a, b) => b.part - a.part)[0].code); multiOpts = ps.map(x => ({ mag: magDe(x.code), mois: Math.round(x.part * 12) / 100 })); }
     }
-    const mag = code ? (res.magasins || {})[code] : null;
+    const mag = code ? magDe(code) : null;
     const cleM = mat(p.matricule), pa = presenceEtAbsences(agenda[cleM] || [], regl), opt = options[String(code == null ? '' : code).trim().replace(/^0+(?=\d)/, '')] || {};
     // Mutation : lignes (magasin, mois) saisies ; le magasin actuel est ajouté avec les mois restants s'il n'y figure pas
     let mutLignes = mutations[cleM] ? mutations[cleM].map(l => ({ code: String(l.code), mois: Number(l.mois) })) : null, mutOpts = null;
     if (mutLignes && code && !mutLignes.some(l => l.code === String(code))) mutLignes.push({ code: String(code), mois: Math.max(1, Math.round((12 - mutLignes.reduce((t, l) => t + l.mois, 0)) * 10) / 10) });
-    if (mutLignes) { mutOpts = mutLignes.map(l => ({ mag: (res.magasins || {})[l.code], mois: l.mois })).filter(x => x.mag); if (mutOpts.length < 2) mutOpts = null; }
+    if (mutLignes) { mutOpts = mutLignes.map(l => ({ mag: magDe(l.code), mois: l.mois })).filter(x => x.mag); if (mutOpts.length < 2) mutOpts = null; }
     if (!mutOpts && multiOpts) mutOpts = multiOpts;
     // Passé manager en 2026 : résultats et montant calculés comme un opticien / vendeur (contrat collaborateur signé en janvier) ; le plafond de salaire reste celui du poste actuel
     const posteEff = p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, passeMgr = !!passes[cleM] && familleDe(posteEff) === 'manager';
@@ -144,7 +150,7 @@ async function calculReseau(ctx, env) {
     lignes.push({ heures: s ? s.heures : null, matricule: p.matricule, nom: p.nom, prenom: p.prenom, poste: p.poste, entree: p.entree, codes, multi: mu || null, magasin: code ? (libelles[code] || code) : '', resultats: r, calcul: c, agenda: pa, mutation: mutLignes, options: opt, passeManager: passeMgr, salaire: s ? { heures: s.heures, salaire39: s.salaire39, salaireTps: s.salaireTps, primeObj: s.primeObj, cumulPrimes: s.cumulPrimes == null ? null : s.cumulPrimes, joursAbsenceRh: s.joursAbsenceRh == null ? null : s.joursAbsenceRh } : null });
   }
   const sansRh = Object.values(sal).filter(s => !vus.has(s.matricule)).map(s => ({ matricule: s.matricule, nom: s.nom, prenom: s.prenom, magasin: s.magasin }));
-  return { ok: true, reglages: regl, moisAgenda: [...moisAgenda].sort(), succursalesSeulement: filtrer, objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh };
+  return { ok: true, reglages: regl, moisAgenda: [...moisAgenda].sort(), succursalesSeulement: filtrer, ocm: res.ocm || [], objectifsImportes: Object.keys(nbObj).length, mois: res.mois, annee: res.annee, nbMois, projection: nbMois < 12, cibles: CIBLES, lignes, sansRh };
 }
 
 // Tableau des gratifications du contrat (cas 1 / cas 2) avec, pour chaque ligne, le résultat réel et si elle est acquise
@@ -399,7 +405,7 @@ export async function traiterEntretienAnnuel(ctx) {
       const val = await env.DB.prepare('SELECT signature_ar, maj_le FROM ea_validations WHERE code = ?').bind(code).first();
       const vueManager = url.searchParams.get('vue') === 'manager'; // le manager ne voit pas sa propre fiche : elle est traitée avec l'AR (ou Olivier)
       const envoiEq = vueManager ? {} : (await etatEnvoiEnveloppe(env, (await codesDeLAr(ctx, code)).codes)).personnes;
-      let libMag = {}; try { (await ctx.magasins()).forEach(x => { libMag[String(x.code)] = x.libelle; }); } catch (e) { }
+      let libMag = {}; try { (await ctx.magasins()).forEach(x => { libMag[String(x.code)] = x.libelle; }); } catch (e) { } (r.ocm || []).forEach(x => { if (!libMag[String(x.code)]) libMag[String(x.code)] = x.libelle || String(x.code); });
       const equipe = (await membres(env, r, code)).filter(l => !(vueManager && l.manager2027)).map(l => {
         const c = l.calcul || {}, ap = l.resultats || {};
         const nouveau = (!l.entree && !l.manuel) || (l.entree && String(l.entree).slice(0, 10) > PARAMS_ENTREE_MAX);
