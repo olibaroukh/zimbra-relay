@@ -718,6 +718,20 @@ erreurs.push(`Envoi récap Kaizen échoué pour ${ar}: ${String(e)}`);
 }
 }
 
+// 27/12/2026 : même récap pour les destinataires non animateurs (franchisés, directeurs pays, direction), sur leur périmètre seulement
+for (const v of (await filtreMail('kaizen-reseau')).vues) {
+try {
+const dans = x => v.codes.has(String(x.code));
+const vCl = clotures.filter(dans), vNon = nonFaits.filter(dans);
+const libsV = new Set(stores.filter(dans).map(x => x.libelle));
+const vStuck = stuckKaizenItemsAll.filter(it => libsV.has(it.libelle));
+if (!vCl.length && !vNon.length && !vStuck.length) continue;
+const tableV = vCl.length ? htmlStatsTable(['Magasin', 'Score du mois', 'Cumul annuel'], vCl.map(c => [c.libelle, `${c.score} / ${c.scoreMax}`, `${c.cumulAnnuel} / 400`]))
+: `<p style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#2C2C2A;margin:0 0 16px">Aucun audit clôturé ce mois-ci.</p>`;
+await zimbraSendMail(env, { to: v.email, subject: `Kaizen — clôture ${moisLbl} — ${v.nom}`, bodyHtml: wrapEmailBody(tableV + nonFaitsHtml(vNon.map(x => x.libelle), `Aucun audit Kaizen ce mois-ci (${vNon.length})`) + htmlStuckKaizenItemsSection(vStuck, 'de votre périmètre')) });
+} catch (e) { erreurs.push(`Envoi récap Kaizen échoué pour ${v.email}: ${String(e)}`); }
+}
+
 try {
 const tableReseau = clotures.length ? htmlStatsTable(
 ['Magasin', 'Animateur', 'Score du mois', 'Cumul annuel'],
@@ -5433,13 +5447,22 @@ return [mag.libelle, mag.code, mag.animateur || '', niveau != null ? niveau.toFi
 });
 
 const table = htmlStatsTable(['Magasin', 'Code', 'AR', 'Niveau équipe'], rows);
+const filtreEval = await filtreMail('export-eval');
 try {
-await envoyerReseau(env, await filtreMail('export-eval'), {
+await envoyerReseau(env, filtreEval, {
 subject: `Évaluation Équipe — export réseau ${annee}`,
 bodyHtml: wrapEmailBody(table),
 });
 } catch (e) {
 console.error('Erreur envoi export mensuel Évaluation Équipe:', e);
+}
+// 27/12/2026 : export sur le périmètre des destinataires non animateurs (leurs magasins seulement)
+for (const v of filtreEval.vues) {
+try {
+const rowsV = rows.filter(r => v.codes.has(String(r[1])));
+if (!rowsV.length) continue;
+await zimbraSendMail(env, { to: v.email, subject: `Évaluation Équipe — export ${annee} — ${v.nom}`, bodyHtml: wrapEmailBody(htmlStatsTable(['Magasin', 'Code', 'AR', 'Niveau équipe'], rowsV)) });
+} catch (e) { console.error('Erreur envoi export Évaluation Équipe pour', v.email, e); }
 }
 }
 
