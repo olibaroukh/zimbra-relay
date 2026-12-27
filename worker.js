@@ -4835,6 +4835,22 @@ out += c;
 }
 return out;
 }
+// Parcourt le texte (en respectant les chaînes JSON) et renvoie le dernier objet {...}
+// équilibré qui se parse, ou null.
+function dernierObjetJsonValide(text) {
+const trouves = [];
+let profondeur = 0, debut = -1, dansChaine = false, echap = false;
+for (let i = 0; i < text.length; i++) {
+const ch = text[i];
+if (dansChaine) { if (echap) echap = false; else if (ch === '\\') echap = true; else if (ch === '"') dansChaine = false; continue; }
+if (ch === '"') { if (profondeur > 0) dansChaine = true; continue; }
+if (ch === '{') { if (profondeur === 0) debut = i; profondeur++; }
+else if (ch === '}' && profondeur > 0) { profondeur--; if (profondeur === 0 && debut >= 0) { trouves.push(text.slice(debut, i + 1)); debut = -1; } }
+}
+for (let k = trouves.length - 1; k >= 0; k--) { try { return JSON.parse(trouves[k]); } catch (e) { /* suivant */ } }
+return null;
+}
+
 function extractJson(text) {
 const cleaned = stripJsonFences(text);
 try {
@@ -4843,6 +4859,10 @@ return repairEscapedUnicodeDeep(JSON.parse(cleaned));
 const match = cleaned.match(/\{[\s\S]*\}/);
 const brut = match ? match[0] : cleaned;
 try { return repairEscapedUnicodeDeep(JSON.parse(brut)); } catch (e2) {
+// 27/12/2026 : l'IA a écrit un premier JSON, « Attends, … », puis un second JSON (échec « Com hebdo »).
+// On prend le DERNIER objet JSON complet du texte (la version finale).
+const dernier = dernierObjetJsonValide(cleaned);
+if (dernier) return repairEscapedUnicodeDeep(dernier);
 try { return repairEscapedUnicodeDeep(JSON.parse(reparerJson(brut))); }
 catch (e3) { throw enrichJsonParseError(e2, brut); }
 }
