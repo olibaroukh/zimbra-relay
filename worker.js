@@ -368,6 +368,19 @@ function voitMagasin(s, ar) {
   const v = arsVisibles(ar);
   return v.has(s.animateur) || (!!s.arSiege && v.has(s.arSiege));
 }
+// 28/12/2026 : OC Mobile succursales (camions), absents du référentiel des applis terrain : liste pour l'entretien annuel (code, libellé, AR), mise en cache 10 min
+let _camionsCache = null, _camionsCacheAt = 0;
+async function camionsOcm() {
+  const now = Date.now();
+  if (_camionsCache && (now - _camionsCacheAt) < 10 * 60 * 1000) return _camionsCache;
+  try {
+    if (!_suiviBinding || typeof _suiviBinding.resultatsAnnuels !== 'function') return [];
+    const r = await _suiviBinding.resultatsAnnuels();
+    _camionsCache = ((r && r.ocm) || []).map(o => ({ code: String(o.code).replace(/^0+(?=\d)/, ''), libelle: o.libelle || String(o.code), ar: o.ar || '' }));
+    _camionsCacheAt = now;
+  } catch (e) { console.error('Camions OC Mobile indisponibles', e); return _camionsCache || []; }
+  return _camionsCache;
+}
 async function referentielDepuisSuivi() {
 if (!_suiviBinding || typeof _suiviBinding.referentielTerrain !== 'function') return null;
 try {
@@ -5782,7 +5795,8 @@ if (url.pathname === '/rh/equipe-etp' && request.method === 'GET') {
 // Chemins /entretien-annuel/* : salaires-import (POST), etat, calcul (GET). Aucun salaire n'est jamais servi à un autre compte.
 if (url.pathname.startsWith('/entretien-annuel/')) {
 return await traiterEntretienAnnuel({ request, env, url, corsHeaders, magasins: getMagasinsServerSide, suivi: _suiviBinding, verifierAr: verifyArSession, storeSecret: STORE_SECRET,
-  autoriseMagasin: async (ar, code) => { if (ar === 'ALL') return true; if (emailIdent(ar)) await chargerPerimetreIdent(ar); const c = String(code).replace(/^0+(?=\d)/, ''); return voitMagasin((await getMagasinsServerSide()).find(x => x.code === c), ar); },
+  autoriseMagasin: async (ar, code) => { if (ar === 'ALL') return true; if (emailIdent(ar)) await chargerPerimetreIdent(ar); const c = String(code).replace(/^0+(?=\d)/, ''); const mg = (await getMagasinsServerSide()).find(x => x.code === c); if (mg) return voitMagasin(mg, ar); const cam = (await camionsOcm()).find(x => x.code === c); return !!cam && voitMagasin({ code: cam.code, animateur: cam.ar, arSiege: cam.ar }, ar); },
+  camionsOcm,
   envoyerMail: o => zimbraSendMailWithAttachment(env, o),
   envoyerMailSimple: o => zimbraSendMail(env, o), emailOlivier: OLIVIER_EMAIL,
   verifierMagasin: t => verifyMagasinSession(env, t),

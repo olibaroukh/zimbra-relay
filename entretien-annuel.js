@@ -313,7 +313,7 @@ export async function traiterEntretienAnnuel(ctx) {
   // Salaires : seuls Olivier et les animateurs réseau nommés ; les sessions « Nom <adresse> » (directeurs pays, franchisés, autres) sont refusées
   if (!estAdmin && /@/.test(String(ar))) return rep({ ok: false, error: 'Réservé aux animateurs réseau.' }, 403);
   if (['salaires-import', 'objectifs-import', 'objectifs-magasins-import', 'reinitialiser', 'etat', 'calcul', 'derogations', 'derogation-decision', 'signature-olivier', 'reglages', 'forcage'].includes(chemin) && !estAdmin) return rep({ ok: false, error: 'Réservé à Olivier.' }, 403);
-  if (!estAdmin && !estManager && chemin !== 'rechercher') {
+  if (!estAdmin && !estManager && chemin !== 'rechercher' && chemin !== 'camions') {
     let codeReq = url.searchParams.get('code');
     if (!codeReq && request.method === 'POST') { const c = await request.clone().json().catch(() => ({})); codeReq = c && c.code; }
     if (!codeReq || !(ctx.autoriseMagasin && await ctx.autoriseMagasin(ar, String(codeReq).trim()))) return rep({ ok: false, error: 'Magasin hors de votre périmètre.' }, 403);
@@ -379,6 +379,14 @@ export async function traiterEntretienAnnuel(ctx) {
       if (b.confirmation !== 'EFFACER') return rep({ ok: false, error: 'Confirmation manquante' }, 400);
       for (const t of ['ea_saisies', 'ea_validations', 'ea_ajouts', 'ea_derogations', 'ea_swot', 'ea_options_magasin', 'ea_mutations', 'ea_forcages', 'ea_mouvements', 'ea_passe_manager', 'ea_enveloppe_envois', 'ea_multi']) await env.DB.prepare('DELETE FROM ' + t).run();
       return rep({ ok: true });
+    }
+
+    // 28/12/2026 : camions OC Mobile (succursales actives) pour la liste des magasins de l'entretien annuel : tous pour Olivier, ceux de son périmètre pour un AR
+    if (chemin === 'camions' && request.method === 'GET') {
+      const tous = typeof ctx.camionsOcm === 'function' ? await ctx.camionsOcm() : [];
+      const liste = [];
+      for (const c of tous) { if (estAdmin || (ctx.autoriseMagasin && await ctx.autoriseMagasin(ar, c.code))) liste.push({ code: c.code, libelle: c.libelle }); }
+      return rep({ ok: true, camions: liste });
     }
 
     if (chemin === 'etat' && request.method === 'GET') {
