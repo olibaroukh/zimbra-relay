@@ -6586,6 +6586,28 @@ if (!id) return jsonError('Paramètre id requis', 400, corsHeaders);
 await env.DB.prepare(`UPDATE accompagnements SET relance_magasin_at = datetime('now') WHERE id = ?`).bind(id).run();
 return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
 }
+// Destinataires supplémentaires de la relance à 90 jours : mémorisés avec le compte-rendu
+// (contenu.envoi.relanceDestinatairesSup), modifiables même une fois le compte-rendu finalisé.
+if (url.pathname === '/accompagnement-relance-destinataires') {
+const { session, error } = await requireAccompSession(request, corsHeaders);
+if (error) return error;
+if (!env.DB) return jsonError('Base D1 non liée au Worker', 500, corsHeaders);
+const { id, destinataires } = await request.json();
+if (!id) return jsonError('Paramètre id requis', 400, corsHeaders);
+const liste = (Array.isArray(destinataires) ? destinataires : [])
+.map(e => String(e || '').trim().toLowerCase())
+.filter((e, i, a) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && a.indexOf(e) === i)
+.slice(0, 20);
+const row = await env.DB.prepare('SELECT contenu_json FROM accompagnements WHERE id = ?').bind(id).first();
+if (!row) return jsonError('Compte-rendu introuvable', 404, corsHeaders);
+let contenu = {};
+try { contenu = JSON.parse(row.contenu_json || '{}'); } catch (e) { contenu = {}; }
+if (!contenu || typeof contenu !== 'object') contenu = {};
+if (!contenu.envoi || typeof contenu.envoi !== 'object') contenu.envoi = {};
+contenu.envoi.relanceDestinatairesSup = liste;
+await env.DB.prepare('UPDATE accompagnements SET contenu_json = ? WHERE id = ?').bind(JSON.stringify(contenu), id).run();
+return new Response(JSON.stringify({ ok: true, destinataires: liste }), { status: 200, headers: { 'Content-Type': 'application/json', ...corsHeaders } });
+}
 // ---------- Fin relances à 90 jours ----------
 
 
