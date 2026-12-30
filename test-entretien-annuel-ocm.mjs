@@ -41,6 +41,9 @@ assert.equal(L('500').magasin, 'OC MOBILE NANTES'); assert.equal(L('500').result
 ok(L('500').resultats.prorata, 0.3); ok(L('500').resultats.objectifProrata, 82500); assert.equal(L('500').resultats.caPersoAtteint, true); assert.equal(L('500').resultats.caMagasinAtteint, true);
 // Bob (camion seulement) : présent dans le calcul ; 270 000 € < 275 000 € : objectif non atteint
 assert.ok(L('600')); ok(L('600').resultats.objectifProrata, 82500); assert.equal(L('600').resultats.caPersoAtteint, true);
+// 30/12/2026 : camion de Nantes = contrat 2026 « Manager OCM » (CA du camion, 33 demi-journées, indus à renseigner) ; Ana évaluée sur le camion aussi ; Cléo (magasin) garde le contrat normal
+assert.equal(L('600').calcul.famille, 'ocm'); assert.equal(L('600').resultats.demiJournees, 33); assert.equal(L('600').calcul.cas, 1); assert.equal(L('600').calcul.montant, 220);
+assert.equal(L('500').calcul.famille, 'ocm'); assert.equal(L('700').calcul.famille, 'collab'); assert.equal(L('700').resultats.contratOcm, undefined);
 // Cléo (magasin seul, objectif 500 000 € → prorata 0,5) : règle inchangée
 ok(L('700').resultats.prorata, 0.5); ok(L('700').resultats.objectifProrata, 137500); assert.equal(L('700').resultats.caPersoAtteint, true);
 // Écran d'équipe du magasin : Ana y figure avec le choix « magasin / camion » libellé

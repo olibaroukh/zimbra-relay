@@ -7,6 +7,28 @@ export const CIBLES = {
   audio: { panier: 2300, garantie: 70, ventesAdd: 12, evolCaAudio: 10, depistage: 20 }, // dépistage : 30 % dans le contrat 2027
 };
 
+// Contrat 2026 « Manager OCM » des camions (document joint par Olivier le 30/12/2026) : cibles propres aux camions, 10 critères lus sur le camion.
+// Évolution du CA audio « > 0 % » (strict) : seuil 0,01 pour exclure 0 %.
+export const CIBLES_OCM = {
+  annee: 2026,
+  optique: { seuilPerf: 42000, sop: 40, mdc: 90, packConfort: 4000, pm1: 120 },
+  audio: { panier: 2300, garantie: 70, ventesAdd: 15, evolCaAudio: 0.01, depistage: 30 },
+};
+// Contrats 2026 particuliers par camion (repérés par le libellé du camion). dj = nombre de demi-journées sans rendez-vous réalisées en 2026 (plafond du contrat : 55) ;
+// indus = taux d'indus en % (null tant qu'il n'est pas renseigné ; repris de mag.indus si Suivi Stats le fournit un jour).
+// Les autres camions : contrat normal (collaborateur) ou sans critère demi-journée : à ajouter ici quand Olivier aura les retours (type 'camion-sans-dj').
+export const CONTRATS_OCM_2026 = [
+  { motif: /nantes/i, type: 'camion', dj: 33, indus: null },
+  { motif: /claye/i, type: 'camion', dj: 32, indus: null },
+  { motif: /toulouse/i, type: 'camion', dj: 29, indus: null },
+];
+export const DJ_MAX = 55, INDUS_MAX = 1;
+export function contratOcm(libelle, mag, table = CONTRATS_OCM_2026) {
+  const t = table.find(x => x.motif.test(String(libelle || ''))); if (!t) return null;
+  const indus = t.indus != null ? t.indus : (mag && nz(mag.indus) != null ? mag.indus : null);
+  return { type: t.type, dj: t.type === 'camion' ? t.dj : null, djMax: t.type === 'camion' ? DJ_MAX : null, indus, indusMax: INDUS_MAX };
+}
+
 const nz = v => (v == null || v === '' || !isFinite(v)) ? null : +v;
 const critere = (id, libelle, objectif, reel, unite) => ({ id, libelle, objectif, reel: reel == null ? null : Math.round(reel * 10) / 10, unite, ok: reel != null && reel >= objectif - 1e-9 });
 
@@ -76,10 +98,13 @@ export function resultatsPersonne(personne, mag, opts) {
   const caPersoAtteint = objProrata != null && nz(s.ca) != null && objProrata > 0 && s.ca * f >= objProrata;
   const evol = evolCaAudio(mag);
   let criteres;
-  if (manager) criteres = [...criteresOptique(mag && mag.optique), ...criteresAudio(mag && mag.audio, evol)];
+  const oc = opts.contratOcm || null;
+  if (oc) criteres = [...criteresOptique(mag && mag.optique, CIBLES_OCM), ...criteresAudio(mag && mag.audio, evol, CIBLES_OCM)];
+  else if (manager) criteres = [...criteresOptique(mag && mag.optique), ...criteresAudio(mag && mag.audio, evol)];
   else if (estAudio(personne.poste)) criteres = criteresAudio({ panier: a.panier, garantie: a.garantie, ventesAdd: a.ventesAdd, depistage: s.depistage }, evol);
   else criteres = criteresOptique({ tc: s.tc, panier: s.panier, sop: s.sop, pcPct: s.pcPct, pcEur: s.pcEur, mdc: s.mdc, pm1: s.pm1 });
   return {
+    ...(oc ? { contratOcm: oc.type, demiJournees: oc.dj, demiJourneesMax: oc.djMax, demiJourneesOk: oc.dj == null ? null : oc.dj <= oc.djMax, indus: oc.indus, indusMax: oc.indusMax, indusOk: oc.indus == null ? null : oc.indus <= oc.indusMax } : {}),
     caPersoAtteint, caMagasinAtteint, criteres, statsOk: criteres.filter(c => c.ok).length, statsTotal: criteres.length,
     mystere: manager && mag ? nz(mag.mystere) : null, caEncaisseTTC: mag && nz(mag.encaisse) != null ? mag.encaisse * f : null,
     objectifPerso: nz(s.obj), prorata: proTaille, prorataPresence: tp, proratiseTaille: !!opts.proratiseTaille, proratisePresence: !!opts.proratisePresence, tauxPresence: opts.tauxPresence == null ? null : opts.tauxPresence, mutation: objMagPondere != null, objectifProrata: objProrata, caPerso: nz(s.ca) == null ? null : nz(s.ca) * f, objectifMagasin: objMagPondere != null ? Math.round(objMagPondere) : (mag ? nz(mag.objectif) : null), caMagasin: caMagPondere != null ? Math.round(caMagPondere) : (mag && nz(mag.ca) != null ? mag.ca * f : null), projete: f !== 1,

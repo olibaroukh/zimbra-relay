@@ -4,7 +4,7 @@
 // Données : table D1 ea_salaires (une ligne par matricule, remplacée à chaque import).
 
 import { calculer, POSTE_EXCEL, PARAMS, REGLAGES_DEFAUT, presenceEtAbsences, familleDe } from './entretien-annuel-calcul.js';
-import { resultatsPersonne, CIBLES } from './entretien-annuel-criteres.js';
+import { resultatsPersonne, CIBLES, contratOcm } from './entretien-annuel-criteres.js';
 
 const PARAMS_ENTREE_MAX = PARAMS.entreeMax;
 const ENVELOPPE_AR = 260; // enveloppe discrétionnaire par animateur réseau (€ brut / mois, tous ses magasins), 4/12/2026
@@ -122,7 +122,10 @@ async function calculReseau(ctx, env) {
     if (!mutOpts && multiOpts) mutOpts = multiOpts;
     // Passé manager en 2026 : résultats et montant calculés comme un opticien / vendeur (contrat collaborateur signé en janvier) ; le plafond de salaire reste celui du poste actuel
     const posteEff = p.poste || (s && POSTE_EXCEL[s.posteExcel]) || null, passeMgr = !!passes[cleM] && familleDe(posteEff) === 'manager';
-    const r = resultatsPersonne({ poste: passeMgr ? 'opticien/vendeur' : p.poste, stats: p.stats }, mag, { facteurCA, proratiseTaille: !!opt.taille, proratisePresence: !!opt.presence, tauxPresence: pa.tauxPresence, mutations: mutOpts });
+    // 30/12/2026 : contrat 2026 « Manager OCM » des camions concernés (Nantes, Claye-Souilly, Toulouse) : CA du camion, stats du camion, demi-journées, indus.
+    // Appliqué seulement si la personne est évaluée sur le camion seul (pas de répartition entre points de vente) et n'est pas « passée manager ».
+    const ctOcm = code && ocmCodes.has(String(code)) && !mutOpts && !passeMgr ? contratOcm(libelles[String(code)], mag) : null;
+    const r = resultatsPersonne({ poste: passeMgr ? 'opticien/vendeur' : p.poste, stats: p.stats }, mag, { facteurCA, proratiseTaille: !!opt.taille, proratisePresence: !!opt.presence, tauxPresence: pa.tauxPresence, mutations: mutOpts, contratOcm: ctOcm });
     r.tauxAbsence = pa.tauxAbsence; r.absenceRetenue = pa.absenceRetenue;
     if (forcages[cleM]) r.forcage = forcages[cleM];
     if (code && nbObj[code] != null) r.nbObjectifs = nbObj[code]; // tableau d'Olivier : prioritaire sur le décompte automatique
@@ -134,7 +137,7 @@ async function calculReseau(ctx, env) {
       if (cp.c.caMagasin != null && cp.c.caMagasin !== '' && Number.isFinite(vm) && cp.m.caMagasin) { r.caMagasin = vm; r.caMagasinAtteint = !!(r.objectifMagasin && vm >= r.objectifMagasin); corrige.push('caMagasin'); }
     }
     r.corrige = corrige;
-    const c = calculer({ poste: posteEff, famille: passeMgr ? 'collab' : undefined, entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
+    const c = calculer({ poste: posteEff, famille: passeMgr ? 'collab' : (ctOcm ? 'ocm' : undefined), entree: p.entree, heures: s ? s.heures : null, salaire39: s ? s.salaire39 : null, salaireTpsTravail: s ? s.salaireTps : null, primeObj: s ? s.primeObj : null }, r);
     // Prime de salaire expert : 500 € calculés automatiquement (on ne connaît pas l'historique) ; l'AR peut saisir le montant réellement dû
     // (ex. 600 € si 500 € touchés l'an dernier, +100 € par an, plafond 1000 €). Au contrat : toujours le montant à verser + 100 € (600 € en automatique, 700 € dans l'exemple).
     // Ne concerne pas les primes exceptionnelles, indépendantes.
