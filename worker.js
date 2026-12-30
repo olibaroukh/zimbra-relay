@@ -2,6 +2,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { traiterObjectifs2027 } from './objectifs-2027.js';
 import { traiterVoteAgents } from './vote-agents.js';
 import { traiterEntretienAnnuel, enregistrerAgendaJours } from './entretien-annuel.js';
+import { assurerTaches2027 } from './evaluation-taches-2027.js';
 // Relais Zimbra pour bilan-passage + repartition_stocks.html — Olivier Baroukh / Optical Center
 // Ce Worker retransmet les appels SOAP et l'upload de pièce jointe vers Zimbra
 // à côté serveur, pour contourner le blocage CORS du navigateur.
@@ -5401,6 +5402,7 @@ const { results: notes } = await env.DB.prepare(`
 SELECT magasin_code, tache, note FROM notes_equipe WHERE annee = ?
 `).bind(annee).all();
 
+await assurerTaches2027(env);
 const { results: taches } = await env.DB.prepare(`
 SELECT DISTINCT tache FROM criteres_taches WHERE active_depuis_annee <= ? ORDER BY tache
 `).bind(annee).all();
@@ -6423,6 +6425,7 @@ txConcretAudio: r1(a.tc), ap4: r1(a.garantie), caAccessoiresPct: r1(a.ventesAdd)
 
 // 3. Tâches actives Évaluation Équipe + note du magasin (moyenne des 3 meilleures)
 const annee = anneeCouranteEval();
+await assurerTaches2027(env);
 const { results: tachesRows } = await env.DB.prepare(
 `SELECT DISTINCT tache FROM criteres_taches WHERE active_depuis_annee <= ? ORDER BY tache`
 ).bind(annee).all();
@@ -9511,6 +9514,7 @@ SELECT tache, responsable, responsable_depuis, second, second_depuis
 FROM responsables_taches WHERE magasin_code = ?
 `).bind(code).all();
 
+await assurerTaches2027(env);
 const { results: criteresRows } = await env.DB.prepare(`
 SELECT tache, ordre, libelle FROM criteres_taches
 WHERE active_depuis_annee <= ? ORDER BY tache, ordre
@@ -9658,6 +9662,7 @@ const annee = anneeCouranteEval();
 const stores = await getMagasinsServerSide();
 const allowedCodes = sessionAr === 'ALL' ? null : new Set(stores.filter(s => voitMagasin(s, sessionAr)).map(s => s.code));
 
+await assurerTaches2027(env);
 const { results: activeTachesRows } = await env.DB.prepare(`
 SELECT DISTINCT tache FROM criteres_taches WHERE active_depuis_annee <= ?
 `).bind(annee).all();
