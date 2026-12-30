@@ -8,8 +8,7 @@ assert.equal(contratOcm('OC MOBILE NANTES', {}).dj, 33);
 assert.equal(contratOcm('OC Mobile Claye-Souilly', {}).dj, 32);
 assert.equal(contratOcm('OCM TOULOUSE', {}).dj, 29);
 assert.equal(contratOcm('OC MOBILE LILLE', {}), null);
-assert.equal(contratOcm('OC MOBILE NANTES', { indus: 0.8 }).indus, 0.8);
-assert.equal(contratOcm('OC MOBILE NANTES', {}).indus, null);
+assert.equal(contratOcm('OC MOBILE NANTES', {}).indus, 0); assert.equal(contratOcm('OC Mobile Claye-Souilly', {}).indus, 1.18); assert.equal(contratOcm('OCM TOULOUSE', {}).indus, 0.28); assert.equal(contratOcm('OC MOBILE LYON', { indus: 0.5 }), null);
 
 // Camion : 10 critères lus sur le camion avec les cibles du contrat joint (MdC 90 %, panier 1re paire 120 €, ventes add. 15 %, dépistage 30 %, CA audio > 0 %)
 const optiqueOk = { tc: 50, panier: 900, sop: 45, pcPct: 50, pcEur: 90, mdc: 91, pm1: 121 }; // 5 critères atteints

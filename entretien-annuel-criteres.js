@@ -18,9 +18,9 @@ export const CIBLES_OCM = {
 // indus = taux d'indus en % (null tant qu'il n'est pas renseigné ; repris de mag.indus si Suivi Stats le fournit un jour).
 // Les autres camions : contrat normal (collaborateur) ou sans critère demi-journée : à ajouter ici quand Olivier aura les retours (type 'camion-sans-dj').
 export const CONTRATS_OCM_2026 = [
-  { motif: /nantes/i, type: 'camion', dj: 33, indus: null },
-  { motif: /claye/i, type: 'camion', dj: 32, indus: null },
-  { motif: /toulouse/i, type: 'camion', dj: 29, indus: null },
+  { motif: /nantes/i, type: 'camion', dj: 33, indus: 0 },
+  { motif: /claye/i, type: 'camion', dj: 32, indus: 1.18 },
+  { motif: /toulouse/i, type: 'camion', dj: 29, indus: 0.28 },
 ];
 export const DJ_MAX = 55, INDUS_MAX = 1;
 export function contratOcm(libelle, mag, table = CONTRATS_OCM_2026) {
