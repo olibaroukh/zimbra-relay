@@ -6,6 +6,9 @@ export const PARAMS = {
   // Cas 1 = objectif de CA « personnel » (collaborateur) ou « magasin » (manager) atteint : gratification unique.
   collab: { cas1: 150, caMagasin: 40, stats: 30, statsRequis: 3, statsTotal: 5 },
   manager: { cas1: 220, caPerso: 40, stats: 40, statsRequis: 6, statsTotal: 10, mystere: 20, mystereSeuil: 70 },
+  // Contrat 2026 « Manager OCM » (camions Nantes, Claye-Souilly, Toulouse ; 30/12/2026) : cas 1 = CA du camion ; cas 2 = demi-journées sans rendez-vous
+  // (≤ 55 dans le contrat) 40 € + 6 critères stat sur 10 du camion 40 € + taux d'indus ≤ 1 % 20 € (pas de CA personnel, pas de client mystère)
+  ocm: { cas1: 220, demiJournees: 40, stats: 40, statsRequis: 6, statsTotal: 10, indus: 20 },
   partFixe: 0.70,            // 70 % sur le fixe, 30 % sur la prime d'objectif
   primeObjMax: 300,          // plafond de la prime d'objectif (€ brut / mois)
   primeExpert: 500,          // prime versée fin janvier quand le salaire expert est atteint et le CA atteint (évolue, max 1000)
@@ -78,7 +81,7 @@ export function plafondDe(poste, params = PARAMS) { const p = params.plafonds[es
 // res : { caPersoAtteint, caMagasinAtteint, statsOk (nb de critères atteints), mystere (/100 ou null), caEncaisseTTC (manager) }
 export function calculer(personne, res, params = PARAMS) {
   // personne.famille : famille de contrat 2026 imposée (ex. passé manager en cours d'année : on calcule avec le contrat collaborateur signé en janvier)
-  const famille = personne.famille === 'collab' || personne.famille === 'manager' ? personne.famille : familleDe(personne.poste), alertes = [];
+  const famille = personne.famille === 'collab' || personne.famille === 'manager' || personne.famille === 'ocm' ? personne.famille : familleDe(personne.poste), alertes = [];
   const sortie = {
     famille, eligible: true, motifNonEligible: null, cas: null, detail: [],
     montant: 0, augFixe39: 0, augFixeTpsTravail: 0, augPrime: 0,
@@ -105,6 +108,19 @@ export function calculer(personne, res, params = PARAMS) {
       sortie.cas = 2;
       if (res.caMagasinAtteint) { sortie.montant += p.caMagasin; sortie.detail.push(['CA magasin atteint', p.caMagasin]); }
       if ((res.statsOk || 0) >= p.statsRequis) { sortie.montant += p.stats; sortie.detail.push([p.statsRequis + ' critères stat sur ' + p.statsTotal, p.stats]); }
+    }
+  } else if (famille === 'ocm') {
+    // Contrat camion (OC Mobile) : le « CA magasin » est celui du camion. Un critère sans donnée (null) n'est pas compté et fait l'objet d'une alerte.
+    const p = params.ocm;
+    sortie.contratSigne2026 = 'manager OCM (camion)';
+    if (res.caMagasinAtteint) { sortie.cas = 1; sortie.montant = p.cas1; sortie.detail.push(['CA du camion atteint', p.cas1]); }
+    else {
+      sortie.cas = 2;
+      if (res.demiJourneesOk === true) { sortie.montant += p.demiJournees; sortie.detail.push(['Demi-journées sans rendez-vous (' + res.demiJournees + ' ≤ ' + res.demiJourneesMax + ')', p.demiJournees]); }
+      else if (res.demiJourneesOk == null && res.demiJournees == null && res.demiJourneesMax != null) alertes.push('Demi-journées sans rendez-vous du camion non renseignées : critère non compté');
+      if ((res.statsOk || 0) >= p.statsRequis) { sortie.montant += p.stats; sortie.detail.push([p.statsRequis + ' critères stat sur ' + p.statsTotal, p.stats]); }
+      if (res.indusOk === true) { sortie.montant += p.indus; sortie.detail.push(['Taux d\'indus ≤ ' + res.indusMax + ' %', p.indus]); }
+      else if (res.indus == null) alertes.push('Taux d\'indus du camion non renseigné : critère non compté (Olivier peut forcer le montant si besoin)');
     }
   } else {
     const p = params.manager;
@@ -194,11 +210,12 @@ export function calculer(personne, res, params = PARAMS) {
   if (sortie.primeExcPrime > 0) alertes.push('Prime d\'objectif au plafond (dépassement ' + sortie.excedentPrime + ' € × ' + nbObjectifs + ' objectif(s)) : prime exceptionnelle ' + sortie.primeExcPrime + ' € (max ' + plafPrimeExc + ' €)');
 
   // --- Prime de salaire expert : salaire DÉJÀ au plafond + CA (personnel ; magasin pour un manager) atteint ---
-  const caCle = famille === 'manager' ? res.caMagasinAtteint : res.caPersoAtteint;
+  const caCle = famille === 'manager' || famille === 'ocm' ? res.caMagasinAtteint : res.caPersoAtteint;
   if (salaireDejaPlafond && caCle) sortie.primeExpert = Math.min(params.primeExpert, params.primeExpertMax);
 
   // --- Manager : 1/1000e du CA annuel TTC encaissé si le magasin finit à 100 % ou plus ---
-  if (famille === 'manager' && res.caMagasinAtteint) {
+  // (contrat camion : même clause de prime annuelle de 1/1000e dans le contrat Manager OCM)
+  if ((famille === 'manager' || famille === 'ocm') && res.caMagasinAtteint) {
     if (res.caEncaisseTTC == null) alertes.push('CA TTC encaissé inconnu : prime annuelle manager (1/1000e) non calculée');
     else sortie.primeManagerCA = r2(res.caEncaisseTTC / 1000);
   }
